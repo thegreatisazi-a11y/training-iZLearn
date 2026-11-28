@@ -16,8 +16,8 @@ function interpolate(tpl: string, data: Record<string, string | undefined>, html
 
 /**
  * High-level notification helpers (Module 10). Each resolves recipients and
- * enqueues templated emails. All are best-effort: failures are logged, never
- * thrown, so a notification problem can never block a GMP business operation.
+ * enqueues templated emails. Calls are best-effort by default. Bulk JD issuance
+ * explicitly requests queue failures so it can report them after issuing the JD.
  */
 
 interface Recipient {
@@ -52,7 +52,7 @@ async function usersWithPermission(module: string, action: PermissionAction): Pr
 }
 
 async function departmentHeads(departmentId: string): Promise<Recipient[]> {
-  const all = await usersWithPermission('jobDescription', 'approve');
+  const all = await usersWithPermission('jobDescription', 'assign');
   if (!all.length || !departmentId) return all;
   const ids = all.map((r) => r.id!).filter(Boolean);
   const users = await prisma.user.findMany({ where: { id: { in: ids }, departmentId } });
@@ -67,7 +67,7 @@ async function supervisorRecipient(userId: string): Promise<Recipient | null> {
   return userRecipient(user.supervisorId);
 }
 
-async function send(type: EmailType, recipient: Recipient | null, data: Record<string, string | undefined>) {
+async function send(type: EmailType, recipient: Recipient | null, data: Record<string, string | undefined>, throwOnFailure = false) {
   if (!recipient) return;
   try {
     const orgName = await org();
@@ -85,6 +85,7 @@ async function send(type: EmailType, recipient: Recipient | null, data: Record<s
     await queueEmail({ userId: recipient.id, toEmail: recipient.email, type, subject, html });
   } catch (e) {
     logger.error(`Notification ${type} failed`, { e: (e as Error).message });
+    if (throwOnFailure) throw e;
   }
 }
 
@@ -256,8 +257,8 @@ export async function notifyJdPendingApproval(departmentId: string, title: strin
   }
 }
 
-export async function notifyJdDecision(userId: string, title: string, decision: string) {
-  await send('jdDecision', await userRecipient(userId), { title, decision });
+export async function notifyJdDecision(userId: string, title: string, decision: string, throwOnFailure = false) {
+  await send('jdDecision', await userRecipient(userId), { title, decision }, throwOnFailure);
 }
 
 export async function notifySessionTerminated(userId: string, deviceInfo: string) {

@@ -276,6 +276,11 @@ export const svc = {
   jds: {
     ...createCrud('/job-descriptions'),
     transition: (id: string, body: unknown) => data(api.post(`/job-descriptions/${id}/transition`, body)),
+    reviseFromHistory: (id: string, body: unknown) => data(api.post(`/job-descriptions/${id}/revise-from-history`, body)),
+    withdraw: (id: string, body: unknown) => data(api.post(`/job-descriptions/${id}/withdraw`, body)),
+    formLookups: () => data(api.get('/job-descriptions/form-lookups')) as Promise<{ departments: Array<{ id: string; name: string }>; functionalRoles: Array<{ id: string; displayName: string }> }>,
+    assignmentCheck: (userId: string, templateId: string) => data(api.get('/job-descriptions/assignment-check', { params: { userId, templateId } })),
+    templateHistory: (id: string) => data(api.get(`/job-descriptions/templates/${id}/history`)),
     history: (userId: string) => data(api.get(`/job-descriptions/user/${userId}/history`)),
     /** Supervisor/admin: a team member's (non-obsolete) JDs — owner/supervisor/admin only. */
     user: (userId: string) => data(api.get(`/job-descriptions/user/${userId}`)),

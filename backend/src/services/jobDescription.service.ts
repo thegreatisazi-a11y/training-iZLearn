@@ -1,19 +1,22 @@
 import { Request } from 'express';
 import { Prisma, DocStatus } from '@prisma/client';
 import DOMPurify from 'isomorphic-dompurify';
+import { createHash } from 'crypto';
 import { prisma } from '../config/prisma';
 import { AppError } from '../utils/response';
 import { auditContext } from '../utils/auditContext';
+import { auditedTransaction } from '../middlewares/auditTrail.middleware';
 import { hasPermission } from '../utils/permissions';
 import { isOrgWideUserManager, directReportIds } from '../utils/accessScope';
 import { signFromRequest } from './eSignature.service';
-import { notifyJdPendingApproval, notifyJdDecision } from './notification.service';
-import { JD_ACK_SENTENCE } from '@izlearn/shared';
+import { notifyJdDecision } from './notification.service';
+import { JD_ACK_SENTENCE, JD_WORKFLOW_LABELS, jdWorkflowStatus, updateJDTemplateSchema } from '@izlearn/shared';
 import type {
   CreateJDInput,
   UpdateJDInput,
   JDTransitionInput,
   JDTemplateInput,
+  UpdateJDTemplateInput,
   AcknowledgeJDInput,
   AssignJDFromTemplateInput,
   PaginationQuery,
@@ -21,13 +24,13 @@ import type {
 } from '@izlearn/shared';
 
 /**
- * Job descriptions (Module 4) — per-employee JDs with a controlled lifecycle
- * (DRAFT → UNDER_REVIEW → APPROVED / REJECTED → OBSOLETE) plus reusable master
- * templates keyed by department + role.
+ * Versioned master templates and per-employee assignment/acknowledgement flows.
+ * Stored APPROVED means issued; employee acknowledgement is recorded separately.
+ * Legacy document statuses remain readable, but separate approval is retired.
  *
  *  - rich-text content is sanitised with DOMPurify before persistence (stored XSS).
- *  - APPROVE / REJECT are e-signed and set an explicit audit action override.
- *  - edits are only permitted while DRAFT or REJECTED and require a reason.
+ *  - assignment, revision, withdrawal and employee responses are controlled/e-signed.
+ *  - editing an issued JD creates a new revision; a never-issued draft first becomes v1.
  *  - JDs are part of the permanent record and are never deleted.
  *  - plain CRUD writes are captured by the Prisma audit middleware automatically.
  */
@@ -55,26 +58,68 @@ async function jdSearchOr(search?: string): Promise<Prisma.JobDescriptionWhereIn
   const norm = search.trim().toLowerCase().replace(/\s+/g, '_');
   const matchingStatuses = Object.values(DocStatus).filter((s) => s.toLowerCase().includes(norm));
   if (matchingStatuses.length) or.push({ status: { in: matchingStatuses } });
+  const needle = search.trim().toLowerCase();
+  for (const [key, label] of Object.entries(JD_WORKFLOW_LABELS)) {
+    if (!label.toLowerCase().includes(needle)) continue;
+    if (key === 'AWAITING_ACKNOWLEDGEMENT') or.push(workflowWhere('awaiting'));
+    else if (key === 'ACKNOWLEDGED') or.push(workflowWhere('acknowledged'));
+    else if (key === 'RETURNED') or.push(workflowWhere('returned'));
+    else if (key === 'SUPERSEDED' || key === 'WITHDRAWN') or.push(workflowWhere('history'));
+  }
   return or;
+}
+
+function workflowWhere(filter?: string): Prisma.JobDescriptionWhereInput {
+  switch (filter) {
+    case 'awaiting': return { status: 'APPROVED', OR: [{ acknowledgedAt: null }, { acknowledgedAt: { isSet: false } }] };
+    case 'acknowledged': return { status: 'APPROVED', acknowledgedAt: { not: null } };
+    case 'returned': return { status: 'REJECTED' };
+    case 'history': return { status: 'OBSOLETE' };
+    case 'all': return {};
+    case 'inactive': return { status: { in: ['DRAFT', 'OBSOLETE', 'REJECTED'] } };
+    case 'active': return { status: { in: ['APPROVED', 'UNDER_REVIEW'] } };
+    default: return { status: { not: 'OBSOLETE' } };
+  }
+}
+
+type JdFamilyRow = { id: string; userId: string; parentJdId?: string | null; sourceTemplateId?: string | null; version?: number | null };
+function jdFamily<T extends JdFamilyRow>(records: T[], source: JdFamilyRow): T[] {
+  const rows = records.filter((row) => row.userId === source.userId);
+  const connected = new Set([source.id]); let changed = true;
+  while (changed) {
+    changed = false;
+    for (const row of rows) {
+      if (connected.has(row.id) && row.parentJdId && !connected.has(row.parentJdId)) { connected.add(row.parentJdId); changed = true; }
+      if (row.parentJdId && connected.has(row.parentJdId) && !connected.has(row.id)) { connected.add(row.id); changed = true; }
+    }
+  }
+  return rows.filter((row) => connected.has(row.id) || (!!source.sourceTemplateId && row.sourceTemplateId === source.sourceTemplateId));
+}
+
+/** Derive historical state and the next version across all versions, not just this page. */
+async function withWorkflow<T extends JdFamilyRow & { status: string; createdAt: Date; acknowledgedAt?: Date | null }>(rows: T[]) {
+  const related = rows.length ? await prisma.jobDescription.findMany({
+    where: { userId: { in: [...new Set(rows.map((row) => row.userId))] } },
+    select: { id: true, parentJdId: true, userId: true, sourceTemplateId: true, createdAt: true, version: true },
+  }) : [];
+  return rows.map((row) => ({ ...row,
+    nextVersion: Math.max(row.version ?? 1, ...jdFamily(related, row).map((record) => record.version ?? 1)) + 1,
+    workflowStatus: jdWorkflowStatus({ ...row, superseded: related.some((next) =>
+      next.parentJdId === row.id || (!!row.sourceTemplateId && next.userId === row.userId && next.sourceTemplateId === row.sourceTemplateId && next.createdAt > row.createdAt),
+    ) }),
+  }));
 }
 
 export async function listJDs(
   q: PaginationQuery & { userId?: string; status?: string },
   requester?: { id: string; permissions?: Record<string, Record<string, boolean>> },
 ) {
-  // JD-6: filter by lifecycle state SERVER-SIDE (default: active = APPROVED/UNDER_REVIEW),
-  // so paginated pages and totals are correct instead of the old client-side filter that
-  // ran after pagination and left pages half-empty once versioning produced OBSOLETE rows.
-  const statusFilter: Prisma.JobDescriptionWhereInput =
-    q.status === 'all'
-      ? {}
-      : q.status === 'inactive'
-        ? { status: { in: ['DRAFT', 'OBSOLETE', 'REJECTED'] } }
-        : { status: { in: ['APPROVED', 'UNDER_REVIEW'] } };
+  // Filter before pagination. Current includes returned JDs, while each summary
+  // count uses the same visibility/search scope across every page.
+  const statusFilter = workflowWhere(q.status);
   const searchOr = await jdSearchOr(q.search);
   const where: Prisma.JobDescriptionWhereInput = {
     isDeleted: false,
-    ...statusFilter,
     ...(searchOr ? { OR: searchOr } : {}),
   };
   // Item 9 (permission-driven, no role names): an org-wide user manager sees every JD;
@@ -89,29 +134,24 @@ export async function listJDs(
   } else if (q.userId) {
     where.userId = q.userId;
   }
-  const [data, total] = await Promise.all([
+  const filtered = { AND: [where, statusFilter] };
+  const [data, total, counts] = await Promise.all([
     prisma.jobDescription.findMany({
-      where,
+      where: filtered,
       skip: (q.page - 1) * q.pageSize,
       take: q.pageSize,
       orderBy: { [q.sortBy || 'createdAt']: q.sortDir },
     }),
-    prisma.jobDescription.count({ where }),
+    prisma.jobDescription.count({ where: filtered }),
+    Promise.all(['awaiting', 'acknowledged', 'returned', 'history'].map((filter) => prisma.jobDescription.count({ where: { AND: [where, workflowWhere(filter)] } }))),
   ]);
-  // Resolve user + approver ids → names so the list shows people, not UUIDs (CR-JD3).
-  const ids = Array.from(
-    new Set([...data.map((d) => d.userId), ...data.map((d) => d.approvedBy)].filter(Boolean) as string[]),
-  );
-  const people = ids.length
-    ? await prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, fullName: true } })
-    : [];
-  const nameById = new Map(people.map((u) => [u.id, u.fullName]));
-  const withNames = data.map((d) => ({
+  const enriched = await enrichJdsForDisplay(data);
+  const withNames = enriched.map((d) => ({
     ...d,
-    userFullName: nameById.get(d.userId) ?? null,
-    approvedByName: d.approvedBy ? nameById.get(d.approvedBy) ?? null : null,
+    userFullName: d.employeeName,
   }));
-  return { data: withNames, total, page: q.page, pageSize: q.pageSize };
+  const [awaiting, acknowledged, returned, history] = counts;
+  return { data: await withWorkflow(withNames), total, page: q.page, pageSize: q.pageSize, counts: { awaiting, acknowledged, returned, history } };
 }
 
 export async function getJD(id: string) {
@@ -201,10 +241,10 @@ async function enrichJdsForDisplay<
  */
 export async function listMyJDs(userId: string) {
   const jds = await prisma.jobDescription.findMany({
-    where: { userId, isDeleted: false, status: { not: 'OBSOLETE' } },
+    where: { userId, isDeleted: false, status: { in: ['APPROVED', 'REJECTED'] } },
     orderBy: [{ assignedAt: 'desc' }, { version: 'desc' }, { createdAt: 'desc' }],
   });
-  return enrichJdsForDisplay(jds);
+  return withWorkflow(await enrichJdsForDisplay(jds));
 }
 
 /**
@@ -239,7 +279,7 @@ export async function getUserJDsForViewer(targetUserId: string, requester: JdReq
 export async function getJDForViewer(id: string, requester: JdRequester) {
   const jd = await getJD(id);
   await assertCanViewUserJDs(jd.userId, requester);
-  return jd;
+  return (await withWorkflow([jd]))[0];
 }
 
 /**
@@ -256,7 +296,7 @@ export async function getJDForPrint(
   const jd = opts.self ? await getMyJD(requester.id) : opts.id ? await getJDForViewer(opts.id, requester) : null;
   if (!jd) throw AppError.notFound('No job description found.');
   const [enriched] = await enrichJdsForDisplay([jd]);
-  return enriched;
+  return (await withWorkflow([enriched]))[0];
 }
 
 /** JD-4: a user's JD version history, viewer-scoped (was unscoped). */
@@ -281,55 +321,76 @@ async function assertCanAssignToUser(targetUserId: string, req: Request) {
  * e-signed (assign), and the user is notified to acknowledge. Does not obsolete other
  * JDs — a user may hold more than one active JD (B1).
  */
+export async function checkExistingJDAssignment(userId: string, templateId: string, req: Request) {
+  if (!hasPermission(req.user!.permissions, 'jobDescription', 'assign')) throw AppError.forbidden('Assign JD permission is required.');
+  await assertCanAssignToUser(userId, req);
+  const rows = await prisma.jobDescription.findMany({
+    where: { userId, sourceTemplateId: templateId, isDeleted: false },
+    orderBy: [{ version: 'desc' }, { createdAt: 'desc' }],
+  });
+  const latest = rows.find((row) => row.status !== 'OBSOLETE') ?? rows[0];
+  const existing = latest ? (await withWorkflow(await enrichJdsForDisplay([latest])))[0] : null;
+  return { existing: existing ? { ...existing, userFullName: existing.employeeName } : null };
+}
+
+/** A stable UUID for the first assignment prevents concurrent duplicate v1 rows. */
+function assignmentRootId(userId: string, templateId: string, version?: number): string {
+  const hash = createHash('sha1').update(Buffer.from('d7dc7181b0924f15871d6189c647ed8f', 'hex')).update(JSON.stringify(version === undefined ? [userId, templateId] : [userId, templateId, version])).digest();
+  hash[6] = (hash[6] & 0x0f) | 0x50; hash[8] = (hash[8] & 0x3f) | 0x80;
+  const hex = hash.subarray(0, 16).toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 export async function assignJDFromTemplate(input: AssignJDFromTemplateInput, req: Request) {
   const user = await prisma.user.findFirst({ where: { id: input.userId, isDeleted: false } });
   if (!user) throw AppError.notFound('User not found');
   await assertCanAssignToUser(input.userId, req); // JD-5: direct-report / org-wide only
+  const { existing } = await checkExistingJDAssignment(input.userId, input.templateId, req);
+  if (existing) throw AppError.conflict('This employee already has this JD. Use Revise existing assignment to continue its version history.');
   const template = await prisma.jDTemplate.findFirst({ where: { id: input.templateId, isDeleted: false } });
   if (!template) throw AppError.notFound('Job-description template not found');
 
   // Controlled, direct assignment — two-component e-signature.
   await signFromRequest(req, 'User', input.userId, 'Approved');
 
-  // L-J2: obsolete any existing LIVE JD this user already holds FROM THIS SAME TEMPLATE, so
-  // a user never ends up with two live copies of the same JD (which a later template edit
-  // would then fan out to twice). JDs from OTHER templates are untouched (B1 allows several).
-  await prisma.jobDescription.updateMany({
-    where: { userId: input.userId, sourceTemplateId: template.id, isDeleted: false, status: { not: 'OBSOLETE' } },
-    data: { status: 'OBSOLETE' },
-  });
-
   // Item 2: a newly assigned JD is a new controlled document → it starts at v1. The
   // version only advances when this JD is later revised (see updateJD), so the number
   // the employee sees reflects the JD's own revision history, not a running count of
   // how many JDs they have ever been assigned.
   auditContext.setActionOverride('CREATE');
-  const jd = await prisma.jobDescription.create({
-    data: {
-      userId: input.userId,
-      departmentId: input.departmentId ?? template.departmentId ?? user.departmentId,
-      functionalRoleId: template.functionalRoleId,
-      sourceTemplateId: template.id,
-      title: input.title,
-      content: DOMPurify.sanitize(input.content),
-      version: 1,
-      status: 'APPROVED',
-      approvedBy: req.user!.id,
-      approvedAt: new Date(),
-      assignedBy: req.user!.id,
-      assignedAt: new Date(),
-      createdBy: req.user!.id,
-    },
-  });
+  let jd;
+  try {
+    jd = await prisma.jobDescription.create({
+      data: {
+        id: assignmentRootId(input.userId, template.id),
+        userId: input.userId,
+        departmentId: input.departmentId ?? template.departmentId ?? user.departmentId,
+        functionalRoleId: template.functionalRoleId,
+        sourceTemplateId: template.id,
+        title: input.title,
+        content: DOMPurify.sanitize(input.content),
+        version: 1,
+        status: 'APPROVED',
+        approvedBy: req.user!.id,
+        approvedAt: new Date(),
+        assignedBy: req.user!.id,
+        assignedAt: new Date(),
+        createdBy: req.user!.id,
+      },
+    });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+      throw AppError.conflict('This JD was just assigned. Refresh and use Revise existing assignment.');
+    }
+    throw error;
+  }
   await notifyJdDecision(input.userId, jd.title, 'assigned — please acknowledge');
   return jd;
 }
 
 /**
- * D-JD1 / CR-50: assign a Functional Role to a user. The matching JD template
- * (functional role, preferring a department match) is auto-assigned as an APPROVED
- * JD (D-JD2 — the template is the controlled master), the prior JD is obsoleted,
- * and the user is notified to acknowledge. E-signed (assign).
+ * Assign a functional role and its initial JD. An existing employee/template pair
+ * must be revised explicitly; other assigned JDs are never silently replaced.
  */
 export async function assignFunctionalRole(userId: string, functionalRoleId: string, req: Request) {
   const user = await prisma.user.findFirst({ where: { id: userId, isDeleted: false } });
@@ -348,37 +409,11 @@ export async function assignFunctionalRole(userId: string, functionalRoleId: str
     throw AppError.badRequest('Functional role set, but no JD template exists for it yet. Create a JD template for this functional role to assign a Job Description.');
   }
 
-  // Controlled assignment — two-component e-signature.
-  await signFromRequest(req, 'User', userId, 'Approved');
+  const jd = await assignJDFromTemplate({
+    userId, templateId: template.id, title: template.title, content: template.content,
+    departmentId: template.departmentId ?? user.departmentId,
+  }, req);
   await prisma.user.update({ where: { id: userId }, data: { designationId: functionalRoleId } });
-
-  // Obsolete the user's prior assigned JD, then auto-assign the approved master.
-  await prisma.jobDescription.updateMany({
-    where: { userId, isDeleted: false, status: { not: 'OBSOLETE' } },
-    data: { status: 'OBSOLETE' },
-  });
-
-  // Item 2: a freshly assigned JD is a new controlled document → v1. The prior JD is
-  // preserved as history above; the version advances only on later revisions (updateJD).
-  auditContext.setActionOverride('CREATE');
-  const jd = await prisma.jobDescription.create({
-    data: {
-      userId,
-      departmentId: template.departmentId ?? user.departmentId,
-      functionalRoleId,
-      sourceTemplateId: template.id,
-      title: template.title,
-      content: DOMPurify.sanitize(template.content),
-      version: 1,
-      status: 'APPROVED',
-      approvedBy: req.user!.id,
-      approvedAt: new Date(),
-      assignedBy: req.user!.id,
-      assignedAt: new Date(),
-      createdBy: req.user!.id,
-    },
-  });
-  await notifyJdDecision(userId, jd.title, 'assigned — please acknowledge');
   return jd;
 }
 
@@ -405,7 +440,7 @@ export async function acknowledgeJD(jdId: string, input: AcknowledgeJDInput, req
 
   // REJECT: the owner sends the JD back to the assigner with a required comment.
   if (decision === 'REJECT') {
-    if (!comment) throw AppError.badRequest('Please add a comment explaining why you are rejecting the Job Description.');
+    if (!comment) throw AppError.badRequest('Please add a comment explaining why you are returning the Job Description for correction.');
     const signatureId = await signFromRequest(req, 'JobDescription', jdId, 'Rejected');
     auditContext.setActionOverride('REJECT');
     const updated = await prisma.jobDescription.update({
@@ -453,93 +488,60 @@ async function publishJdRevision(
   },
   changes: { title?: string; content?: string; departmentId?: string; functionalRoleId?: string | null; sourceTemplateId?: string | null },
   actorId: string,
+  expectedStatus?: DocStatus,
 ) {
-  // Preserve the current version as history (obsolete → hidden from "My JD").
-  // L-J1: obsolete CONDITIONALLY (only if still live) so two concurrent edits / a template
-  // fan-out racing a manual edit can't both supersede the same row and create two "v+1"
-  // successors. If it was already superseded, bail out instead of duplicating.
-  auditContext.setActionOverride('UPDATE');
-  const superseded = await prisma.jobDescription.updateMany({
-    where: { id: current.id, status: { not: 'OBSOLETE' } },
-    data: { status: 'OBSOLETE' },
-  });
-  if (superseded.count === 0) {
-    throw AppError.conflict('This Job Description was just updated by someone else. Please refresh and try again.');
-  }
-
-  // Publish the successor: assigned, awaiting (re-)acknowledgement.
-  auditContext.setActionOverride('CREATE');
-  return prisma.jobDescription.create({
-    data: {
-      userId: current.userId,
-      departmentId: changes.departmentId ?? current.departmentId,
-      roleId: current.roleId,
-      functionalRoleId: changes.functionalRoleId !== undefined ? changes.functionalRoleId : current.functionalRoleId,
-      sourceTemplateId: changes.sourceTemplateId !== undefined ? changes.sourceTemplateId : current.sourceTemplateId,
-      title: changes.title ?? current.title,
-      content: changes.content !== undefined ? DOMPurify.sanitize(changes.content) : current.content,
-      version: (current.version ?? 1) + 1,
-      status: 'APPROVED',
-      approvedBy: actorId,
-      approvedAt: new Date(),
-      assignedBy: actorId,
-      assignedAt: new Date(),
-      parentJdId: current.id,
-      createdBy: actorId,
-    },
+  return auditedTransaction(prisma, async (tx) => {
+    const previous = await tx.jobDescription.findFirst({ where: { id: current.id, isDeleted: false } });
+    if (!previous || previous.status === 'OBSOLETE' || (expectedStatus && previous.status !== expectedStatus)) {
+      throw AppError.conflict('This JD changed. Refresh before issuing a revision.');
+    }
+    const family = jdFamily(await tx.jobDescription.findMany({ where: { userId: previous.userId } }), previous);
+    const version = Math.max(previous.version, ...family.map((row) => row.version ?? 1)) + 1;
+    const superseded = await tx.jobDescription.updateMany({
+      where: { id: previous.id, updatedAt: previous.updatedAt, status: previous.status }, data: { status: 'OBSOLETE' },
+    });
+    if (superseded.count !== 1) throw AppError.conflict('This JD was just revised. Refresh and try again.');
+    const issued = await tx.jobDescription.create({ data: {
+      userId: previous.userId, departmentId: changes.departmentId ?? previous.departmentId, roleId: previous.roleId,
+      functionalRoleId: changes.functionalRoleId !== undefined ? changes.functionalRoleId : previous.functionalRoleId,
+      sourceTemplateId: changes.sourceTemplateId !== undefined ? changes.sourceTemplateId : previous.sourceTemplateId,
+      title: changes.title ?? previous.title, content: changes.content !== undefined ? DOMPurify.sanitize(changes.content) : previous.content,
+      ...(previous.sourceTemplateId ? { id: assignmentRootId(previous.userId, previous.sourceTemplateId, version) } : {}),
+      version, status: 'APPROVED', approvedBy: actorId, approvedAt: new Date(),
+      assignedBy: actorId, assignedAt: new Date(), parentJdId: previous.id, createdBy: actorId,
+    } });
+    return { result: issued, audits: [
+      { action: 'UPDATE', entityType: 'JobDescription', entityId: previous.id, oldValue: previous, newValue: { ...previous, status: 'OBSOLETE' } },
+      { action: 'CREATE', entityType: 'JobDescription', entityId: issued.id, newValue: issued },
+    ] };
   });
 }
 
-/**
- * Course-style fan-out: propagate a JD template edit to every employee who currently
- * holds a live JD assigned from that template. Each such JD is republished as a new
- * version carrying the template's new title/content, and the employee must acknowledge
- * the update again. Best-effort per employee (one failure never aborts the rest).
- * Returns the number of employees the update was pushed to.
- */
+/** Bulk issuance revises current awaiting, acknowledged and returned JDs within scope. */
 async function propagateTemplateUpdate(
   template: { id: string; functionalRoleId: string | null; departmentId: string | null; title: string; content: string },
-  actorId: string,
-): Promise<number> {
-  // Fetch candidates broadly, then decide in JS which to fan out to. This avoids a
-  // Prisma+MongoDB gotcha: a `sourceTemplateId: null` filter does NOT match documents
-  // where the field is ABSENT (every JD assigned before this field existed), so the
-  // legacy fallback silently matched nobody. Filtering in code sidesteps that entirely.
-  const or: Prisma.JobDescriptionWhereInput[] = [{ sourceTemplateId: template.id }];
-  if (template.functionalRoleId) {
-    // Legacy fallback: JDs assigned before source-template tracking — match by
-    // functional role (+ department when the template is department-scoped).
-    or.push({
-      functionalRoleId: template.functionalRoleId,
-      ...(template.departmentId ? { departmentId: template.departmentId } : {}),
-    });
-  }
-  const candidates = await prisma.jobDescription.findMany({ where: { isDeleted: false, status: 'APPROVED', OR: or } });
-  // A JD is a fan-out target when it was assigned from THIS template, or (legacy) it has
-  // no source template recorded and matches this template's functional role + department.
-  const jds = candidates.filter(
-    (jd) =>
-      jd.sourceTemplateId === template.id ||
-      (jd.sourceTemplateId == null &&
-        !!template.functionalRoleId &&
-        jd.functionalRoleId === template.functionalRoleId &&
-        (!template.departmentId || jd.departmentId === template.departmentId)),
+  req: Request,
+) {
+  const scope = isOrgWideUserManager(req.user!.permissions as PermissionMatrix) ? {} : { userId: { in: await directReportIds(req.user!.id) } };
+  const candidates = await prisma.jobDescription.findMany({ where: {
+    isDeleted: false, status: { in: ['APPROVED', 'REJECTED'] }, sourceTemplateId: template.id, ...scope,
+  } });
+  const jds = (await withWorkflow(candidates)).filter((jd) =>
+    jd.workflowStatus === 'AWAITING_ACKNOWLEDGEMENT' || jd.workflowStatus === 'ACKNOWLEDGED' || jd.workflowStatus === 'RETURNED',
   );
-  let count = 0;
+  let issuedCount = 0; let failedCount = 0; let notificationFailedCount = 0;
   for (const jd of jds) {
     try {
-      const next = await publishJdRevision(
-        jd,
-        { title: template.title, content: template.content, functionalRoleId: template.functionalRoleId, sourceTemplateId: template.id },
-        actorId,
-      );
-      await notifyJdDecision(jd.userId, next.title, `updated to v${next.version} — please acknowledge`).catch(() => undefined);
-      count++;
-    } catch {
-      /* skip this employee, continue the fan-out */
-    }
+      const next = await publishJdRevision(jd, {
+        title: template.title, content: template.content, functionalRoleId: template.functionalRoleId,
+        departmentId: template.departmentId ?? jd.departmentId, sourceTemplateId: template.id,
+      }, req.user!.id, jd.status);
+      issuedCount++;
+      try { await notifyJdDecision(jd.userId, next.title, `updated to v${next.version} — please acknowledge`, true); }
+      catch { notificationFailedCount++; }
+    } catch { failedCount++; }
   }
-  return count;
+  return { issuedCount, failedCount, notificationFailedCount };
 }
 
 /**
@@ -560,122 +562,110 @@ async function propagateTemplateUpdate(
  *    never assigned to the employee) edits the same row in place; the version number
  *    does not advance.
  */
+export async function reviseJDFromHistory(id: string, input: UpdateJDInput, req: Request) {
+  const source = await getJD(id);
+  if (!hasPermission(req.user!.permissions, 'jobDescription', 'assign')) throw AppError.forbidden('Assign JD permission is required to issue a revision.');
+  await assertCanAssignToUser(source.userId, req);
+  if (source.status !== 'OBSOLETE') throw AppError.conflict('Select a historical JD to create a revision from.');
+  if (!input.reasonForChange?.trim()) throw AppError.badRequest('A reason for the new revision is required.');
+  await signFromRequest(req, 'JobDescription', id, 'Approved');
+  let next;
+  try {
+    next = await auditedTransaction(prisma, async (tx) => {
+      const records = await tx.jobDescription.findMany({ where: { userId: source.userId, isDeleted: false } });
+      const historical = records.find((row) => row.id === source.id);
+      if (!historical || historical.status !== 'OBSOLETE') throw AppError.conflict('This JD changed. Refresh and try again.');
+      // Older same-template assignments predate parent links. Keep their numbering
+      // together; unrelated templates remain separate documents.
+      const family = jdFamily(records, source);
+      const latest = [...family].sort((a, b) => (b.version ?? 1) - (a.version ?? 1) || b.createdAt.getTime() - a.createdAt.getTime())[0];
+      // Compare-and-set also serializes two restorations of a withdrawn latest row.
+      // It stays historical; it is never reactivated or given the restored content.
+      const guarded = await tx.jobDescription.updateMany({
+        where: { id: latest.id, updatedAt: latest.updatedAt },
+        data: { status: 'OBSOLETE', updatedAt: new Date(Math.max(Date.now(), latest.updatedAt.getTime() + 1)) },
+      });
+      if (guarded.count !== 1) throw AppError.conflict('A newer JD revision was just issued. Refresh and try again.');
+      const version = Math.max(...family.map((row) => row.version ?? 1)) + 1;
+      const issued = await tx.jobDescription.create({ data: {
+        ...(source.sourceTemplateId ? { id: assignmentRootId(source.userId, source.sourceTemplateId, version) } : {}),
+        userId: source.userId, departmentId: input.departmentId ?? source.departmentId, roleId: source.roleId,
+        functionalRoleId: input.functionalRoleId ?? source.functionalRoleId, sourceTemplateId: source.sourceTemplateId,
+        title: input.title ?? source.title, content: DOMPurify.sanitize(input.content ?? source.content),
+        version, parentJdId: latest.id,
+        status: 'APPROVED', approvedBy: req.user!.id, approvedAt: new Date(), assignedBy: req.user!.id, assignedAt: new Date(), createdBy: req.user!.id,
+      } });
+      return { result: issued, audits: [
+        ...(latest.status !== 'OBSOLETE' ? [{ action: 'UPDATE', entityType: 'JobDescription', entityId: latest.id, oldValue: latest, newValue: { ...latest, status: 'OBSOLETE' }, reasonForChange: input.reasonForChange }] : []),
+        { action: 'CREATE', entityType: 'JobDescription', entityId: issued.id, newValue: { ...issued, restoredFromVersion: source.version ?? 1 }, reasonForChange: input.reasonForChange },
+      ] };
+    });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && ['P2034', 'P2025', 'P2002'].includes(error.code)) {
+      throw AppError.conflict('A newer JD revision was just issued. Refresh and try again.');
+    }
+    throw error;
+  }
+  await notifyJdDecision(next.userId, next.title, `issued as v${next.version} from historical v${source.version ?? 1} — please acknowledge`).catch(() => undefined);
+  return next;
+}
+
 export async function updateJD(id: string, input: UpdateJDInput, req: Request) {
   const jd = await getJD(id);
+  if (!hasPermission(req.user!.permissions, 'jobDescription', 'assign')) throw AppError.forbidden('Assign JD permission is required to revise an assigned JD.');
+  await assertCanAssignToUser(jd.userId, req);
   if (jd.status === 'OBSOLETE') {
     throw AppError.conflict('An obsolete job description cannot be edited.');
   }
   // "Ask approval before change" — every JD edit is a controlled, e-signed action.
   await signFromRequest(req, 'JobDescription', id, 'Approved');
 
+  // An automatically prepared, never-issued draft is first assigned as v1.
+  if (!jd.assignedAt && jd.status !== 'APPROVED') {
+    const issued = await prisma.jobDescription.update({ where: { id, updatedAt: jd.updatedAt }, data: {
+      title: input.title ?? jd.title, content: DOMPurify.sanitize(input.content ?? jd.content),
+      departmentId: input.departmentId ?? jd.departmentId, functionalRoleId: input.functionalRoleId ?? jd.functionalRoleId,
+      status: 'APPROVED', version: jd.version ?? 1, assignedBy: req.user!.id, assignedAt: new Date(), approvedBy: req.user!.id, approvedAt: new Date(),
+    } });
+    await notifyJdDecision(jd.userId, issued.title, 'assigned — please acknowledge');
+    return issued;
+  }
+
   // Versioned revision: the JD is live with the employee, so any change must be
   // (re-)acknowledged. Fires for an APPROVED (assigned) JD whether or not it was already
   // acknowledged, AND for a JD the employee RETURNED (status REJECTED but assigned) — so
   // JD-1: editing a rejected JD re-publishes a fresh version and re-sends it, giving the
   // assigner a real recovery path instead of a permanently stranded row.
-  if (jd.status === 'APPROVED' || (jd.status === 'REJECTED' && !!jd.assignedAt)) {
-    const next = await publishJdRevision(
-      jd,
-      { title: input.title, content: input.content, departmentId: input.departmentId, functionalRoleId: input.functionalRoleId },
-      req.user!.id,
-    );
-    await notifyJdDecision(jd.userId, next.title, `revised to v${next.version} — please acknowledge`);
-    return next;
-  }
-
-  // Authoring edit (never assigned): edit in place, version unchanged.
-  auditContext.setActionOverride('UPDATE');
-  return prisma.jobDescription.update({
-    where: { id },
-    data: {
-      ...(input.title !== undefined ? { title: input.title } : {}),
-      ...(input.content !== undefined ? { content: DOMPurify.sanitize(input.content) } : {}),
-      ...(input.departmentId !== undefined ? { departmentId: input.departmentId } : {}),
-      ...(input.functionalRoleId !== undefined ? { functionalRoleId: input.functionalRoleId } : {}),
-    },
-  });
+  const next = await publishJdRevision(jd, {
+    title: input.title, content: input.content, departmentId: input.departmentId, functionalRoleId: input.functionalRoleId,
+  }, req.user!.id);
+  await notifyJdDecision(jd.userId, next.title, `revised to v${next.version} — please acknowledge`);
+  return next;
 }
 
 /**
- * Move a JD through its lifecycle. APPROVE / REJECT require a two-component
- * electronic signature; all decisions notify the affected employee.
+ * Withdraw an issued JD. Legacy approval/reactivation requests are rejected;
+ * employee acknowledgement/return uses its separate self-scoped endpoint.
  */
 export async function transitionJD(id: string, input: JDTransitionInput, req: Request) {
   const jd = await getJD(id);
 
+  // Old clients must never put a historical row back into service.
+  if (input.action === 'REACTIVATE') throw AppError.conflict('Historical JDs cannot be reactivated. Create a new revision from this version instead.');
+  if (!hasPermission(req.user!.permissions, 'jobDescription', 'assign')) throw AppError.forbidden('Assign JD permission is required to change an assigned JD.');
+  await assertCanAssignToUser(jd.userId, req);
+
+  if (input.action !== 'OBSOLETE') throw AppError.conflict('The separate JD approval workflow is retired. Revise and issue the JD for employee acknowledgement.');
+
   switch (input.action) {
-    case 'SUBMIT_FOR_REVIEW': {
-      if (jd.status !== 'DRAFT') {
-        throw AppError.conflict('Only a draft job description can be submitted for review.');
-      }
-      const updated = await prisma.jobDescription.update({
-        where: { id },
-        data: { status: 'UNDER_REVIEW' },
-      });
-      await notifyJdPendingApproval(jd.departmentId, jd.title);
-      return updated;
-    }
-
-    case 'APPROVE': {
-      // CR-48: approving is an approve-verb action, not a generic write.
-      if (!hasPermission(req.user!.permissions, 'jobDescription', 'approve')) {
-        throw AppError.forbidden('You do not have "approve" permission on jobDescription.');
-      }
-      if (jd.status !== 'UNDER_REVIEW') {
-        throw AppError.conflict('Only a job description under review can be approved.');
-      }
-      const signatureId = await signFromRequest(req, 'JobDescription', id, 'Approved');
-      auditContext.setActionOverride('APPROVE');
-      const updated = await prisma.jobDescription.update({
-        where: { id },
-        data: {
-          status: 'APPROVED',
-          approvedBy: req.user!.id,
-          approvedAt: new Date(),
-          signatureId,
-        },
-      });
-      await notifyJdDecision(jd.userId, jd.title, 'approved');
-      return updated;
-    }
-
-    case 'REJECT': {
-      // CR-48: rejecting is an approve-verb action, not a generic write.
-      if (!hasPermission(req.user!.permissions, 'jobDescription', 'approve')) {
-        throw AppError.forbidden('You do not have "approve" permission on jobDescription.');
-      }
-      if (jd.status !== 'UNDER_REVIEW') {
-        throw AppError.conflict('Only a job description under review can be rejected.');
-      }
-      const signatureId = await signFromRequest(req, 'JobDescription', id, 'Rejected');
-      auditContext.setActionOverride('REJECT');
-      const updated = await prisma.jobDescription.update({
-        where: { id },
-        data: { status: 'REJECTED', signatureId },
-      });
-      await notifyJdDecision(jd.userId, jd.title, 'rejected');
-      return updated;
-    }
-
     case 'OBSOLETE': {
+      if (jd.status === 'OBSOLETE') throw AppError.conflict('This JD is already historical.');
       // I1: deactivating (obsoleting) a JD is a controlled action requiring a
       // two-component electronic signature.
       const signatureId = await signFromRequest(req, 'JobDescription', id, 'Approved');
       auditContext.setActionOverride('UPDATE');
       const updated = await prisma.jobDescription.update({ where: { id }, data: { status: 'OBSOLETE', signatureId } });
-      await notifyJdDecision(jd.userId, jd.title, 'deactivated');
-      return updated;
-    }
-
-    case 'REACTIVATE': {
-      // Restore a deactivated (obsolete) JD back to active/assigned — controlled, e-signed.
-      if (jd.status !== 'OBSOLETE') {
-        throw AppError.conflict('Only a deactivated job description can be reactivated.');
-      }
-      const signatureId = await signFromRequest(req, 'JobDescription', id, 'Approved');
-      auditContext.setActionOverride('UPDATE');
-      const updated = await prisma.jobDescription.update({ where: { id }, data: { status: 'APPROVED', signatureId } });
-      await notifyJdDecision(jd.userId, jd.title, 'reactivated');
+      await notifyJdDecision(jd.userId, jd.title, 'withdrawn');
       return updated;
     }
 
@@ -693,7 +683,12 @@ export async function createFromTemplate(
   departmentId: string,
   _roleId: string,
   createdBy: string,
+  requester?: Request,
 ) {
+  if (requester) {
+    if (!hasPermission(requester.user!.permissions, 'jobDescription', 'assign')) throw AppError.forbidden('Assign JD permission is required.');
+    await assertCanAssignToUser(userId, requester);
+  }
   // D-JD1: templates are keyed by Functional Role (the user's designationId), not RBAC role.
   const user = await prisma.user.findFirst({ where: { id: userId, isDeleted: false } });
   const functionalRoleId = user?.designationId ?? null;
@@ -702,8 +697,12 @@ export async function createFromTemplate(
   const template = templates.find((t) => t.departmentId === departmentId) ?? templates.find((t) => !t.departmentId) ?? templates[0];
   if (!template) throw AppError.notFound('No job-description template found for this functional role.');
 
+  const previous = await prisma.jobDescription.findFirst({ where: { userId, sourceTemplateId: template.id, isDeleted: false }, orderBy: [{ version: 'desc' }, { createdAt: 'desc' }] });
+  if (previous) return previous;
+
   return prisma.jobDescription.create({
     data: {
+      id: assignmentRootId(userId, template.id),
       userId,
       departmentId,
       functionalRoleId,
@@ -730,10 +729,25 @@ export async function getEmployeeJDHistory(userId: string, opts?: { onlyPrevious
   });
   // Enrich so a JD printed from Version History carries the same employee / department /
   // functional-role / approver details as one printed from "My Job Description".
-  return enrichJdsForDisplay(jds);
+  return withWorkflow(await enrichJdsForDisplay(jds));
 }
 
 // ---- JD templates -----------------------------------------------------------
+
+async function templateNames<T extends { departmentId?: string | null; functionalRoleId?: string | null; version?: number | null }>(templates: T[]) {
+  const departmentIds = [...new Set(templates.map((row) => row.departmentId).filter(Boolean) as string[])];
+  const functionalRoleIds = [...new Set(templates.map((row) => row.functionalRoleId).filter(Boolean) as string[])];
+  const [departments, roles] = await Promise.all([
+    departmentIds.length ? prisma.department.findMany({ where: { id: { in: departmentIds } }, select: { id: true, name: true } }) : [],
+    functionalRoleIds.length ? prisma.designationMaster.findMany({ where: { id: { in: functionalRoleIds } }, select: { id: true, displayName: true } }) : [],
+  ]);
+  const departmentById = new Map(departments.map((row) => [row.id, row.name]));
+  const roleById = new Map(roles.map((row) => [row.id, row.displayName]));
+  return templates.map((template) => ({ ...template, version: template.version ?? 1,
+    departmentName: template.departmentId ? departmentById.get(template.departmentId) ?? 'Not specified' : 'Any department',
+    functionalRoleName: template.functionalRoleId ? roleById.get(template.functionalRoleId) ?? 'Not specified' : 'Not specified',
+  }));
+}
 
 export async function listTemplates(q: PaginationQuery) {
   const where: Prisma.JDTemplateWhereInput = {
@@ -750,14 +764,14 @@ export async function listTemplates(q: PaginationQuery) {
     }),
     prisma.jDTemplate.count({ where }),
   ]);
-  return { data, total, page: q.page, pageSize: q.pageSize };
+  return { data: await templateNames(data), total, page: q.page, pageSize: q.pageSize };
 }
 
 /** L-J9: fetch a single JD template by id (the editor loads by id, not a capped list). */
 export async function getTemplate(id: string) {
   const tpl = await prisma.jDTemplate.findFirst({ where: { id, isDeleted: false } });
   if (!tpl) throw AppError.notFound('Job-description template not found');
-  return tpl;
+  return (await templateNames([tpl]))[0];
 }
 
 export async function createTemplate(input: JDTemplateInput, createdBy: string) {
@@ -767,6 +781,7 @@ export async function createTemplate(input: JDTemplateInput, createdBy: string) 
       departmentId: input.departmentId ?? null,
       title: input.title,
       content: DOMPurify.sanitize(input.content),
+      version: 1,
       createdBy,
     },
   });
@@ -777,23 +792,91 @@ export async function createTemplate(input: JDTemplateInput, createdBy: string) 
  * two-component electronic signature plus a reason for change, and records an
  * explicit UPDATE audit action.
  */
-export async function updateTemplate(id: string, input: JDTemplateInput, req: Request) {
+export async function updateTemplate(id: string, input: UpdateJDTemplateInput, req: Request) {
+  input = updateJDTemplateSchema.parse(input);
+  if (!hasPermission(req.user!.permissions, 'jobDescription', 'edit')) throw AppError.forbidden('Edit JD Templates permission is required.');
+  if (input.saveMode === 'ISSUE_REVISIONS' && !hasPermission(req.user!.permissions, 'jobDescription', 'assign')) {
+    throw AppError.forbidden('Assign / Revise / Withdraw JDs permission is also required to issue revisions.');
+  }
   const template = await prisma.jDTemplate.findFirst({ where: { id, isDeleted: false } });
   if (!template) throw AppError.notFound('Job-description template not found');
+  if (input.expectedVersion !== undefined && input.expectedVersion !== (template.version ?? 1)) throw AppError.conflict('This template changed. Reload it before saving.');
   await signFromRequest(req, 'JDTemplate', id, 'Approved');
   auditContext.setActionOverride('UPDATE');
-  const updated = await prisma.jDTemplate.update({
-    where: { id },
-    data: {
-      functionalRoleId: input.functionalRoleId,
-      departmentId: input.departmentId ?? null,
-      title: input.title,
-      content: DOMPurify.sanitize(input.content),
-    },
-  });
+  let updated;
+  try {
+    updated = await prisma.jDTemplate.update({
+      where: { id, updatedAt: template.updatedAt },
+      data: {
+        functionalRoleId: input.functionalRoleId,
+        departmentId: input.departmentId ?? null,
+        title: input.title,
+        content: DOMPurify.sanitize(input.content),
+        version: (template.version ?? 1) + 1,
+      },
+    });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') throw AppError.conflict('This template changed. Reload it before saving.');
+    throw error;
+  }
+  let issuance = { issuedCount: 0, failedCount: 0, notificationFailedCount: 0, issuanceError: false };
+  if (input.saveMode === 'ISSUE_REVISIONS') {
+    try { issuance = { ...await propagateTemplateUpdate(updated, req), issuanceError: false }; }
+    catch { issuance.issuanceError = true; }
+  }
+  return { ...updated, ...issuance, propagatedCount: issuance.issuedCount, saveMode: input.saveMode };
+}
 
-  // Course-style fan-out: push the revised master to every employee holding a JD
-  // assigned from this template — each gets a new version to acknowledge again.
-  const propagatedCount = await propagateTemplateUpdate(updated, req.user!.id);
-  return { ...updated, propagatedCount };
+export async function jdFormLookups(req: Request) {
+  if (!['create', 'edit', 'assign'].some((action) => hasPermission(req.user!.permissions, 'jobDescription', action as 'create' | 'edit' | 'assign'))) {
+    throw AppError.forbidden('JD template or assignment permission is required.');
+  }
+  const [departments, functionalRoles] = await Promise.all([
+    prisma.department.findMany({ where: { isDeleted: false, isActive: true }, select: { id: true, name: true } }),
+    prisma.designationMaster.findMany({ where: { isDeleted: false, isActive: true }, select: { id: true, displayName: true } }),
+  ]);
+  return { departments, functionalRoles };
+}
+
+interface TemplateVersion {
+  id: string; version: number; title: string; content: string;
+  functionalRoleId: string | null; departmentId: string | null; updatedAt: Date;
+}
+/** Immutable audit snapshots preserve the exact body printed for each template version. */
+export async function getTemplateHistory(id: string) {
+  const template = await getTemplate(id);
+  const rows = await prisma.auditTrail.findMany({ where: { entityType: 'JDTemplate', entityId: id }, orderBy: { timestamp: 'desc' } });
+  const versions = new Map<number, TemplateVersion>();
+  const add = (value: unknown, date: Date) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+    const snapshot = value as Record<string, unknown>;
+    if (typeof snapshot.title !== 'string' || typeof snapshot.content !== 'string') return;
+    const version = typeof snapshot.version === 'number' ? snapshot.version : 1;
+    if (!Number.isInteger(version) || version < 1 || versions.has(version)) return;
+    const stamp = snapshot.updatedAt ? new Date(String(snapshot.updatedAt)) : date;
+    versions.set(version, {
+      id, version, title: snapshot.title, content: snapshot.content,
+      departmentId: typeof snapshot.departmentId === 'string' ? snapshot.departmentId : null,
+      functionalRoleId: typeof snapshot.functionalRoleId === 'string' ? snapshot.functionalRoleId : null,
+      updatedAt: Number.isNaN(stamp.getTime()) ? date : stamp,
+    });
+  };
+  add(template, template.updatedAt);
+  for (const row of rows) { add(row.newValue, row.timestamp); add(row.oldValue, row.timestamp); }
+  return templateNames([...versions.values()].sort((a, b) => b.version - a.version));
+}
+
+export async function getTemplateForPrint(id: string, version: number | undefined, requester: JdRequester) {
+  if (!hasPermission(requester.permissions as PermissionMatrix, 'jobDescription', 'view')) throw AppError.forbidden('View JDs / Templates permission is required to print a template.');
+  if (version !== undefined && (!Number.isInteger(version) || version < 1)) throw AppError.badRequest('A valid template version is required.');
+  const current = await getTemplate(id);
+  const template = version === undefined || version === (current.version ?? 1)
+    ? { ...current, version: current.version ?? 1 }
+    : (await getTemplateHistory(id)).find((row) => row.version === version);
+  if (!template) throw AppError.notFound('That template version was not found.');
+  const [department, functionalRole] = await Promise.all([
+    template.departmentId ? prisma.department.findFirst({ where: { id: template.departmentId }, select: { name: true } }) : null,
+    template.functionalRoleId ? prisma.designationMaster.findFirst({ where: { id: template.functionalRoleId }, select: { displayName: true } }) : null,
+  ]);
+  return { ...template, departmentName: department?.name ?? 'Any department', functionalRoleName: functionalRole?.displayName ?? 'Not specified' };
 }

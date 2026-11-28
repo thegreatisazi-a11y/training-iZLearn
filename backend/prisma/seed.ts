@@ -15,6 +15,7 @@ import path from 'path';
 import { PrismaClient, Prisma } from '@prisma/client';
 import bcrypt from 'bcrypt';
 import { clearBootstrapEmployeeId } from './builtInAdmin';
+import { migrateJdWorkflowPermissions } from './jdWorkflowPermissions';
 import { normalizeRoleName } from '../src/utils/roleIdentity';
 
 // Load backend/.env if present, else fall back to the monorepo-root .env (same
@@ -107,7 +108,7 @@ const ROLE_DEFINITIONS: { roleName: string; description: string; isSystem?: bool
       scheduling: ['view', 'create', 'edit', 'assign'],
       attendance: ['view', 'create', 'edit'],
       tni: ['view', 'create', 'edit', 'assign', 'approve', 'print', 'export'],
-      jobDescription: ['view', 'assign', 'approve', 'print', 'export'],
+      jobDescription: ['view', 'assign', 'print', 'export'],
       cv: ['view'],
       assessments: ['view', 'view_others'],
       certificates: ['view', 'view_others', 'print', 'export'],
@@ -133,7 +134,7 @@ const ROLE_DEFINITIONS: { roleName: string; description: string; isSystem?: bool
       tni: ['view', 'create', 'edit'],
       assessments: ['view', 'create', 'edit', 'archive', 'approve'],
       certificates: ['view'],
-      jobDescription: ['view', 'acknowledge'],
+      jobDescription: ['view'],
       cv: ['view', 'edit'],
       feedback: ['view', 'create'],
       announcements: ['view'],
@@ -150,7 +151,7 @@ const ROLE_DEFINITIONS: { roleName: string; description: string; isSystem?: bool
       materialManagement: ['view'],
       assessments: ['view', 'take'],
       certificates: ['view', 'print'],
-      jobDescription: ['view', 'acknowledge'],
+      jobDescription: [],
       cv: ['view', 'edit'],
       tni: ['view'],
       // Trainees only SUBMIT feedback (the open /feedback/submit route); they must not be
@@ -277,6 +278,7 @@ async function bootstrapRolesAndConfig(): Promise<string> {
 /** Versioned release update; never runs as part of backend startup or bootstrap. */
 export async function runReleaseMigrations(): Promise<void> {
   await clearBootstrapEmployeeId(prisma);
+  await migrateJdWorkflowPermissions(prisma);
   // Independent marker: existing deployments already have the bootstrap-split marker.
   const exceptionPermissionMarker = 'migration.team_not_required_permission_v1';
   if (!await prisma.systemConfig.findUnique({ where: { key: exceptionPermissionMarker } })) {

@@ -3,7 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, FileText, Printer, ChevronLeft, History } from 'lucide-react';
 import DOMPurify from 'dompurify';
 import { printDocument } from '@/lib/printDocument';
-import { JD_ACK_SENTENCE } from '@izlearn/shared';
+import { JD_ACK_SENTENCE, JD_WORKFLOW_LABELS, jdWorkflowStatus, type JdWorkflowStatus } from '@izlearn/shared';
 import { PageHeader } from '@/components/common/PageHeader';
 import { DataTable, type Column } from '@/components/common/DataTable';
 import { Card, CardContent } from '@/components/ui/card';
@@ -18,6 +18,7 @@ import { svc } from '@/services';
 import { apiError } from '@/lib/axios';
 import { toast } from '@/store/uiStore';
 import { formatDateTime } from '@/lib/format';
+import { useAuthStore } from '@/store/authStore';
 
 /** Item A: JD version history — lists every version (incl. obsolete) and lets the user
  *  open/read or print any older version. */
@@ -29,6 +30,7 @@ interface HistJD {
   status: string;
   assignedAt?: string | null;
   acknowledgedAt?: string | null;
+  workflowStatus?: JdWorkflowStatus;
   // Enriched by the API so a printout from history matches the "My JD" printout.
   employeeName?: string | null;
   employeeCode?: string | null;
@@ -37,6 +39,7 @@ interface HistJD {
   approvedByName?: string | null;
 }
 function JdHistoryDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const canPrint = useAuthStore((s) => s.hasPermission)('jobDescription', 'print');
   const { data, isLoading } = useQuery({
     queryKey: ['my-jd-history'],
     queryFn: () => svc.jds.mineHistory() as unknown as Promise<HistJD[]>,
@@ -54,7 +57,7 @@ function JdHistoryDialog({ open, onClose }: { open: boolean; onClose: () => void
           <button className="mb-2 inline-flex items-center gap-1 text-sm text-primary hover:underline" onClick={() => setViewing(null)}>
             <ChevronLeft className="h-4 w-4" /> Back to versions
           </button>
-          <div className="mb-1 text-sm font-semibold text-slate-800">{viewing.title} · v{viewing.version} · {viewing.status.replace(/_/g, ' ')}</div>
+          <div className="mb-1 text-sm font-semibold text-slate-800">{viewing.title} · v{viewing.version} · {JD_WORKFLOW_LABELS[viewing.workflowStatus ?? jdWorkflowStatus(viewing)]}</div>
           <div className="prose-sm max-h-[60vh] overflow-auto text-sm text-slate-700" dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(viewing.content ?? '') }} />
         </div>
       ) : rows.length === 0 ? (
@@ -66,12 +69,12 @@ function JdHistoryDialog({ open, onClose }: { open: boolean; onClose: () => void
               <div className="min-w-0 text-sm">
                 <span className="font-medium text-slate-800">{j.title}</span>{' '}
                 <span className="tabular-nums text-slate-500">v{j.version}</span>{' '}
-                <Badge tone={j.status}>{j.status.replace(/_/g, ' ')}</Badge>
+                <Badge tone={j.status}>{JD_WORKFLOW_LABELS[j.workflowStatus ?? jdWorkflowStatus(j)]}</Badge>
                 {j.assignedAt && <span className="ml-2 text-xs text-slate-400">{formatDateTime(j.assignedAt)}</span>}
               </div>
               <div className="flex shrink-0 gap-2">
                 <Button size="sm" variant="outline" onClick={() => setViewing(j)}>View</Button>
-                <Button size="sm" variant="outline" onClick={() => print(j)}><Printer className="h-4 w-4" /> Print</Button>
+                {canPrint && <Button size="sm" variant="outline" onClick={() => print(j)}><Printer className="h-4 w-4" /> Print</Button>}
               </div>
             </div>
           ))}
@@ -112,13 +115,13 @@ type Decision = 'APPROVE' | 'REJECT';
  * have I acknowledged it, did I return it, or is it waiting on me?
  */
 function myJdState(j: { status: string; acknowledgedAt?: string | null }): { label: string; tone: string } {
-  if (j.acknowledgedAt) return { label: 'Acknowledged', tone: 'COMPLETED' };
-  if (j.status === 'REJECTED') return { label: 'Returned', tone: 'REJECTED' };
-  return { label: 'Awaiting your acknowledgement', tone: 'PENDING' };
+  const status = jdWorkflowStatus(j);
+  return { label: JD_WORKFLOW_LABELS[status], tone: status === 'ACKNOWLEDGED' ? 'COMPLETED' : status === 'RETURNED' ? 'REJECTED' : 'PENDING' };
 }
 
 export default function MyJobDescriptionPage() {
   const qc = useQueryClient();
+  const canPrint = useAuthStore((s) => s.hasPermission)('jobDescription', 'print');
   // Acknowledge form: tick the statement (Approve) or pick Reject + a comment to send back.
   const [accepted, setAccepted] = useState(false);
   const [decision, setDecision] = useState<Decision>('APPROVE');
@@ -196,9 +199,9 @@ export default function MyJobDescriptionPage() {
             <Button size="sm" variant="outline" onClick={() => setSelectedId(j.id)}>
               View
             </Button>
-            <Button size="sm" variant="outline" onClick={() => printMyJD(j)}>
+            {canPrint && <Button size="sm" variant="outline" onClick={() => printMyJD(j)}>
               <Printer className="h-4 w-4" /> Print
-            </Button>
+            </Button>}
           </div>
         ),
       },
@@ -237,9 +240,9 @@ export default function MyJobDescriptionPage() {
             <Button variant="outline" onClick={() => setHistOpen(true)}>
               <History className="h-4 w-4" /> Version History
             </Button>
-            <Button variant="outline" onClick={() => printMyJD(jd)}>
+            {canPrint && <Button variant="outline" onClick={() => printMyJD(jd)}>
               <Printer className="h-4 w-4" /> Print
-            </Button>
+            </Button>}
           </div>
         }
       />
@@ -266,7 +269,7 @@ export default function MyJobDescriptionPage() {
 
       {!acknowledged && !rejected && (
         <div className="mb-4 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
-          Please read your Job Description below, then tick to accept (or choose Reject with a comment) and sign with your signature password.
+          Please read your Job Description below, then acknowledge it or return it for correction with a comment, and sign with your signature password.
         </div>
       )}
 
@@ -297,7 +300,8 @@ export default function MyJobDescriptionPage() {
                 You returned this Job Description to the assigner — "{jd.acknowledgementComment}". They will review and re-assign.
               </div>
             )}
-            {/* Tick to accept (no typing) */}
+            {!rejected && jd.status === 'APPROVED' && <>
+            {/* Tick to acknowledge (no typing) */}
             <label className="flex items-start gap-2 text-sm text-slate-700">
               <input type="checkbox" className="mt-0.5" checked={accepted} onChange={(e) => setAccepted(e.target.checked)} disabled={decision !== 'APPROVE'} />
               <span>{JD_ACK_SENTENCE}</span>
@@ -308,8 +312,8 @@ export default function MyJobDescriptionPage() {
                 value={decision}
                 onChange={(e) => setDecision(e.target.value as Decision)}
                 options={[
-                  { value: 'APPROVE', label: 'Approve / Acknowledge' },
-                  { value: 'REJECT', label: 'Reject (send back to assigner)' },
+                  { value: 'APPROVE', label: 'Acknowledge' },
+                  { value: 'REJECT', label: 'Return for correction' },
                 ]}
               />
             </Field>
@@ -320,6 +324,7 @@ export default function MyJobDescriptionPage() {
             <Button disabled={!canSubmit} onClick={() => setSignOpen(true)}>
               Submit
             </Button>
+            </>}
           </CardContent>
         </Card>
       )}

@@ -4,12 +4,14 @@ import { authenticate } from '../middlewares/auth.middleware';
 import { requirePermission } from '../middlewares/rbac.middleware';
 import { validate } from '../middlewares/validate.middleware';
 import { requireReasonForChange, captureReasonIfPresent } from '../middlewares/reasonForChange.middleware';
-import { createJDSchema, updateJDSchema, jdTransitionSchema, jdTemplateSchema, assignFunctionalRoleSchema, assignJDFromTemplateSchema, acknowledgeJDSchema } from '@izlearn/shared';
+import { createJDSchema, updateJDSchema, jdTransitionSchema, jdTemplateSchema, updateJDTemplateSchema, assignFunctionalRoleSchema, assignJDFromTemplateSchema, acknowledgeJDSchema } from '@izlearn/shared';
 
 const router = Router();
 router.use(authenticate);
 
 router.get('/', requirePermission('jobDescription', 'read'), c.list);
+router.get('/form-lookups', c.formLookups);
+router.get('/assignment-check', requirePermission('jobDescription', 'assign'), c.assignmentCheck);
 // CR-50: a user's own JD + self-acknowledge are self-scoped (no module read needed).
 router.get('/mine', c.mine);
 // B1: the full list of the user's own (non-obsolete) assigned JDs.
@@ -22,20 +24,22 @@ router.post('/assign-from-template', requirePermission('jobDescription', 'assign
 router.get('/templates', requirePermission('jobDescription', 'read'), c.listTemplates);
 // Must precede GET '/:id' so "templates" isn't captured as an id. (L-J9)
 router.get('/templates/:id', requirePermission('jobDescription', 'read'), c.getTemplate);
-router.post('/templates', requirePermission('jobDescription', 'write'), validate(jdTemplateSchema), c.createTemplate);
-router.patch('/templates/:id', requirePermission('jobDescription', 'write'), requireReasonForChange, validate(jdTemplateSchema), c.updateTemplate);
+router.get('/templates/:id/history', requirePermission('jobDescription', 'read'), c.templateHistory);
+router.post('/templates', requirePermission('jobDescription', 'create'), validate(jdTemplateSchema), c.createTemplate);
+router.patch('/templates/:id', requirePermission('jobDescription', 'edit'), requireReasonForChange, validate(updateJDTemplateSchema), c.updateTemplate);
 router.get('/user/:userId/history', requirePermission('jobDescription', 'read'), c.history);
 // Team JD view — gated on the team module ("View team"); owner/supervisor/admin
 // scope is enforced in the service (mirrors the CV team-view rule).
 router.get('/user/:userId', requirePermission('team', 'view'), c.userJDs);
-router.post('/from-template', requirePermission('jobDescription', 'write'), c.fromTemplate);
+router.post('/from-template', requirePermission('jobDescription', 'assign'), c.fromTemplate);
 router.get('/:id', requirePermission('jobDescription', 'read'), c.get);
-router.post('/', requirePermission('jobDescription', 'write'), validate(createJDSchema), c.create);
-router.patch('/:id', requirePermission('jobDescription', 'write'), requireReasonForChange, validate(updateJDSchema), c.update);
-// CR-48: state-changing transitions must NOT be gated on the read verb. The route
-// requires a write-level permission; APPROVE/REJECT additionally require the
-// approve verb (enforced in the service).
-router.post('/:id/transition', requirePermission('jobDescription', 'edit'), captureReasonIfPresent, validate(jdTransitionSchema), c.transition);
+router.post('/', requirePermission('jobDescription', 'assign'), validate(createJDSchema), c.create);
+router.patch('/:id', requirePermission('jobDescription', 'assign'), requireReasonForChange, validate(updateJDSchema), c.update);
+router.post('/:id/revise-from-history', requirePermission('jobDescription', 'assign'), requireReasonForChange, validate(updateJDSchema), c.reviseFromHistory);
+router.post('/:id/withdraw', requirePermission('jobDescription', 'assign'), requireReasonForChange, c.withdraw);
+// Legacy transition entry point: assignment permission is required; the service
+// only allows withdrawal and rejects retired approval/reactivation actions.
+router.post('/:id/transition', requirePermission('jobDescription', 'assign'), captureReasonIfPresent, validate(jdTransitionSchema), c.transition);
 // CR-50 / D-JD3: acknowledge own JD (ownership enforced in the service).
 router.post('/:id/acknowledge', validate(acknowledgeJDSchema), c.acknowledge);
 

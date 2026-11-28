@@ -786,6 +786,7 @@ model JDTemplate {
   functionalRoleId String? // the Functional Role (DesignationMaster id) this template serves
   title        String
   content      String
+  version      Int?     @default(1) // legacy templates without this field are v1
   isActive     Boolean  @default(true)
   isDeleted    Boolean  @default(false)
   createdAt    DateTime @default(now())
@@ -1122,7 +1123,7 @@ model BundleTopic {
 model CurriculumVitae {
   id            String   @id @default(uuid()) @map("_id")
   userId        String   @unique
-  version       Int?     @default(1) // bumped on every save; full history is in the audit trail (optional so pre-existing CVs read cleanly)
+  version       Int?     @default(1) // advanced on submission only; new drafts explicitly start at 0; optional for legacy CVs
   languagesKnown String? // legacy free text (back-compat)
   languages      Json    @default("[]") // #4: [{ language, read, write, understand }]
   qualifications Json    @default("[]") // [{ year, degree, specialization, institute }]

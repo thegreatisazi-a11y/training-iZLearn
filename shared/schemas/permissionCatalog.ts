@@ -256,12 +256,10 @@ export const PERMISSION_CATALOG: PermModuleDef[] = [
     actions: [
       A('view', 'View JDs / Templates', "View job descriptions and JD templates (your reports' JDs unless you manage users org-wide)."),
       A('create', 'Create JD Template', 'Create a JD template.'),
-      A('edit', 'Edit JD Template', 'Edit a JD template — republishes a new version to every assigned employee to re-acknowledge.'),
-      A('approve', 'Approve JD', 'Approve a job description.'),
-      A('assign', 'Assign JD / Functional Role', 'Assign a JD or functional role to a user (your direct reports unless you manage users org-wide).'),
-      A('acknowledge', 'Acknowledge Own JD', 'Acknowledge your own assigned job description.'),
-      A('print', 'Print JD', 'Print a JD.'),
-      A('export', 'Export JD', 'Export a JD.'),
+      A('edit', 'Edit JD Templates', 'Save versioned template changes for future assignments. Issuing revisions to employees also requires Assign / Revise / Withdraw JDs.'),
+      A('assign', 'Assign / Revise / Withdraw JDs', 'Assign or revise employee JDs, restore historical content as a new revision, withdraw JDs, or assign a functional role within your employee scope. Combined with Edit JD Templates, allows Save and issue revisions.'),
+      A('print', 'Print JDs / Templates', 'Print accessible assigned JDs and current or historical JD templates. Template printing also requires View JDs / Templates.'),
+      A('export', 'Export JDs / Templates', 'Export accessible assigned JDs and versioned JD templates as PDF. Template export also requires View JDs / Templates.'),
     ],
   },
   {

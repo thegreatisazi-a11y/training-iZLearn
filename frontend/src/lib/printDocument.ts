@@ -26,7 +26,8 @@ export type PrintDocType =
   | 'bundle'
   | 'job-description'
   | 'cv'
-  | 'assessment-result';
+  | 'assessment-result'
+  | 'job-description-export' | 'cv-export' | 'jd-template' | 'jd-template-export';
 
 type Params = Record<string, string | number | boolean | null | undefined>;
 

@@ -70,8 +70,8 @@ export const NOTIFICATION_CATALOG: NotificationDef[] = [
   { type: 'sessionTerminated', module: 'userManagement', moduleLabel: 'Users', label: 'Session Terminated', description: 'Sent when an existing session is terminated by a new device login.', defaultSubject: 'Your izLearn session was terminated on another device', variables: [...COMMON, 'deviceInfo'] },
 
   // ---- Job Descriptions ----
-  { type: 'jdPendingApproval', module: 'jobDescription', moduleLabel: 'Job Descriptions', label: 'JD Pending Approval', description: 'Sent to approvers when a Job Description is submitted for review.', defaultSubject: 'Job description pending approval: {{title}}', variables: [...COMMON, 'title'] },
-  { type: 'jdDecision', module: 'jobDescription', moduleLabel: 'Job Descriptions', label: 'JD Decision / Assignment', description: 'Sent to a user when their JD is approved, assigned, deactivated, etc.', defaultSubject: 'Job description {{decision}}: {{title}}', variables: [...COMMON, 'title', 'decision'] },
+  { type: 'jdPendingApproval', module: 'jobDescription', moduleLabel: 'Job Descriptions', label: 'JD Pending Approval (legacy)', description: 'Legacy event; not used by the current assignment-and-acknowledgement workflow.', defaultSubject: 'Job description pending approval: {{title}}', variables: [...COMMON, 'title'] },
+  { type: 'jdDecision', module: 'jobDescription', moduleLabel: 'Job Descriptions', label: 'JD Assignment / Revision / Return', description: 'Notifies the recipient about JD assignment, revisions, employee returns or withdrawal.', defaultSubject: 'Job description {{decision}}: {{title}}', variables: [...COMMON, 'title', 'decision'] },
 
   // ---- Announcements ----
   { type: 'announcement', module: 'announcements', moduleLabel: 'Announcements', label: 'Announcement', description: 'Sent to targeted users when an announcement is published.', defaultSubject: 'Announcement: {{title}}', variables: [...COMMON, 'title', 'content'] },

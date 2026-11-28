@@ -13,7 +13,9 @@ import { svc } from '@/services';
 import { apiError } from '@/lib/axios';
 import { toast } from '@/store/uiStore';
 import { formatDateTime } from '@/lib/format';
-import { printDocument } from '@/lib/printDocument';
+import { printDocument, downloadDocumentPdf } from '@/lib/printDocument';
+import { useAuthStore } from '@/store/authStore';
+import { cvVersionLabel, missingCvSections, type UpsertCvInput } from '@izlearn/shared';
 
 interface Qualification { year?: string; degree?: string; specialization?: string; institute?: string }
 interface Experience { organisation?: string; role?: string; tenureFrom?: string; tenureTo?: string; responsibilities?: string }
@@ -21,7 +23,7 @@ interface Numbered { srNo?: string | number; detail?: string }
 interface LanguageItem { language?: string; read?: boolean; write?: boolean; understand?: boolean }
 /** R5: Yes/No options for the CV language proficiency fields (default No when unset). */
 const YES_NO = [{ value: 'yes', label: 'Yes' }, { value: 'no', label: 'No' }];
-interface CvHeader { employeeName: string; employeeCode: string; departmentName?: string | null; functionalRole?: string | null; functionalRoles?: string[] }
+interface CvHeader { employeeName: string; employeeCode: string; departmentName?: string | null; functionalRole?: string | null; functionalRoles?: string[]; supervisorName?: string | null }
 interface CvData {
   version?: number;
   languagesKnown?: string | null;
@@ -40,6 +42,8 @@ interface CvData {
   status?: string | null;
   reviewComment?: string | null;
   reviewedAt?: string | null;
+  submittedAt?: string | null;
+  reviewedByName?: string | null;
 }
 
 interface FormState {
@@ -101,9 +105,26 @@ function seedForm(cv: CvData | null | undefined): FormState {
   };
 }
 
-/** Item A: CV version history — every saved version (reconstructed from the audit trail);
+/** Canonical saved content: ignore blank rows and default No values when comparing edits. */
+function formPayload(form: FormState): UpsertCvInput {
+  const text = (value?: string) => value?.trim() ?? '';
+  return {
+    languagesKnown: text(form.languagesKnown),
+    languages: form.languages.filter((row) => text(row.language)).map((row) => ({ language: text(row.language), read: !!row.read, write: !!row.write, understand: !!row.understand })),
+    qualifications: form.qualifications.filter((row) => [row.year, row.degree, row.specialization, row.institute].some((v) => text(v))).map((row) => ({ year: text(row.year), degree: text(row.degree), specialization: text(row.specialization), institute: text(row.institute) })),
+    currentRole: text(form.currentRole), currentTenureFrom: text(form.currentTenureFrom), currentTenureTo: text(form.currentTenureTo), currentResponsibilities: text(form.currentResponsibilities),
+    experience: form.experienceNotApplicable ? [] : form.experience.filter((row) => [row.organisation, row.role, row.responsibilities].some((v) => text(v))).map((row) => ({ organisation: text(row.organisation), role: text(row.role), tenureFrom: text(row.tenureFrom), tenureTo: text(row.tenureTo), responsibilities: text(row.responsibilities) })),
+    trainings: form.trainingsNotApplicable ? [] : form.trainings.filter((row) => text(row.detail)).map((row) => ({ detail: text(row.detail), ...(row.srNo === undefined ? {} : { srNo: row.srNo }) })),
+    publications: form.publicationsNotApplicable ? [] : form.publications.filter((row) => text(row.detail)).map((row) => ({ detail: text(row.detail), ...(row.srNo === undefined ? {} : { srNo: row.srNo }) })),
+    experienceNotApplicable: form.experienceNotApplicable, trainingsNotApplicable: form.trainingsNotApplicable, publicationsNotApplicable: form.publicationsNotApplicable,
+  };
+}
+
+/** CV version history — submitted versions (reconstructed from the audit trail);
  *  open/print any older version in the same format as the current one. */
 function CvHistoryDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const canPrint = useAuthStore((s) => s.hasPermission)('cv', 'print');
+  const canExport = useAuthStore((s) => s.hasPermission)('cv', 'export');
   const { data, isLoading } = useQuery({
     queryKey: ['my-cv-history'],
     queryFn: () => svc.cv.mineHistory() as unknown as Promise<{ header: CvHeader; versions: { version: number | null; updatedAt: string; cv: CvData }[] }>,
@@ -115,7 +136,7 @@ function CvHistoryDialog({ open, onClose }: { open: boolean; onClose: () => void
       {isLoading ? (
         <PageLoader />
       ) : versions.length === 0 ? (
-        <p className="text-sm text-slate-500">No versions found.</p>
+        <p className="text-sm text-slate-500">No submitted versions yet. Saving a draft does not create a version.</p>
       ) : (
         <div className="space-y-2">
           {versions.map((v, i) => (
@@ -124,9 +145,12 @@ function CvHistoryDialog({ open, onClose }: { open: boolean; onClose: () => void
                 <span className="font-medium text-slate-800">v{v.version ?? '—'}</span>
                 <span className="ml-2 text-xs text-slate-400">{formatDateTime(v.updatedAt)}</span>
               </div>
-              <Button size="sm" variant="outline" disabled={v.version == null} onClick={() => void printDocument('cv', { version: v.version })}>
+              {canPrint && <Button size="sm" variant="outline" disabled={v.version == null} onClick={() => void printDocument('cv', { version: v.version })}>
                 <Printer className="h-4 w-4" /> View / Print
-              </Button>
+              </Button>}
+              {canExport && <Button size="sm" variant="outline" disabled={v.version == null} onClick={() => void downloadDocumentPdf('cv-export', { version: v.version })}>
+                Export PDF
+              </Button>}
             </div>
           ))}
         </div>
@@ -136,62 +160,47 @@ function CvHistoryDialog({ open, onClose }: { open: boolean; onClose: () => void
 }
 
 export default function MyCVPage() {
+  const canPrint = useAuthStore((s) => s.hasPermission)('cv', 'print');
+  const canExport = useAuthStore((s) => s.hasPermission)('cv', 'export');
   const qc = useQueryClient();
   const [form, setForm] = useState<FormState>(emptyForm());
   const [editing, setEditing] = useState(false); // C1: read-only until Edit is clicked
   const [histOpen, setHistOpen] = useState(false);
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['my-cv'],
     queryFn: () => svc.cv.mine() as unknown as Promise<{ header: CvHeader; cv: CvData | null }>,
   });
 
   useEffect(() => {
-    if (data?.cv) setForm(seedForm(data.cv));
-  }, [data?.cv]);
+    if (!editing) setForm(seedForm(data?.cv));
+  }, [data?.cv, editing]);
 
   // S3: every section is mandatory. The three optional-content sections are satisfied
   // either by having ≥1 entry OR by being marked Not Applicable.
-  const filledLanguages = form.languages.filter((l) => l.language);
-  const filledQuals = form.qualifications.filter((q) => q.year || q.degree || q.specialization || q.institute);
-  const filledExperience = form.experience.filter((e) => e.organisation || e.role || e.responsibilities);
-  const filledTrainings = form.trainings.filter((t) => t.detail);
-  const filledPublications = form.publications.filter((p) => p.detail);
-  const missing: string[] = [];
-  if (filledLanguages.length === 0) missing.push('Language(s) Known');
-  if (filledQuals.length === 0) missing.push('Educational Qualifications');
-  if (!form.currentRole.trim()) missing.push('Current Role');
-  if (filledExperience.length === 0 && !form.experienceNotApplicable) missing.push('Previous Positions');
-  if (filledTrainings.length === 0 && !form.trainingsNotApplicable) missing.push('Trainings / Seminars / Workshops');
-  if (filledPublications.length === 0 && !form.publicationsNotApplicable) missing.push('Publications / Memberships');
+  const savedContent = formPayload(seedForm(data?.cv));
+  const content = editing ? formPayload(form) : savedContent;
+  const dirty = JSON.stringify(formPayload(form)) !== JSON.stringify(savedContent);
+  const missing = missingCvSections(content);
   const cvValid = missing.length === 0;
+  const draftOrReturned = !data?.cv || !data.cv.status || ['DRAFT', 'REJECTED'].includes(data.cv.status);
 
   const save = useMutation({
     mutationFn: (status: 'DRAFT' | 'SUBMITTED') =>
-      svc.cv.save({
-        languagesKnown: form.languagesKnown || undefined,
-        languages: filledLanguages,
-        qualifications: filledQuals,
-        currentRole: form.currentRole || undefined,
-        currentTenureFrom: form.currentTenureFrom || undefined,
-        currentResponsibilities: form.currentResponsibilities || undefined,
-        experience: form.experienceNotApplicable ? [] : filledExperience,
-        trainings: form.trainingsNotApplicable ? [] : filledTrainings,
-        publications: form.publicationsNotApplicable ? [] : filledPublications,
-        experienceNotApplicable: form.experienceNotApplicable,
-        trainingsNotApplicable: form.trainingsNotApplicable,
-        publicationsNotApplicable: form.publicationsNotApplicable,
-        status,
-      }),
+      svc.cv.save({ ...content, status }),
     onSuccess: (_res, status) => {
       toast.success(status === 'SUBMITTED' ? 'CV submitted for supervisor review.' : 'Draft saved.');
       setEditing(false);
       // Refetch so the bumped version number (and other server-set fields) show immediately.
       qc.invalidateQueries({ queryKey: ['my-cv'] });
+      qc.invalidateQueries({ queryKey: ['my-cv-history'] });
+      qc.invalidateQueries({ queryKey: ['team-cvs'] });
+      qc.invalidateQueries({ queryKey: ['team-cv'] });
     },
     onError: (e) => toast.error(apiError(e)),
   });
 
   if (isLoading) return <PageLoader />;
+  if (isError) return <div role="alert">Unable to load your CV. <Button variant="outline" onClick={() => void refetch()}>Retry</Button></div>;
   const header = data?.header;
 
   function handlePrint() {
@@ -218,27 +227,35 @@ export default function MyCVPage() {
             <Button variant="outline" onClick={() => setHistOpen(true)}>
               <History className="h-4 w-4" /> Version History
             </Button>
-            <Button variant="outline" onClick={handlePrint}>
+            {canPrint && <Button variant="outline" onClick={handlePrint}>
               <Printer className="h-4 w-4" /> Print / PDF
-            </Button>
+            </Button>}
+            {canExport && <Button variant="outline" disabled={editing || !header} onClick={() => void downloadDocumentPdf('cv-export')}>
+              Export PDF
+            </Button>}
             {editing ? (
               <>
                 <Button variant="outline" onClick={() => { setForm(seedForm(data?.cv)); setEditing(false); }} disabled={save.isPending}>
                   Cancel
                 </Button>
-                <Button variant="outline" disabled={save.isPending} onClick={() => save.mutate('DRAFT')}>
+                <Button variant="outline" disabled={save.isPending || !dirty} onClick={() => save.mutate('DRAFT')} title={!dirty ? 'No changes to save' : undefined}>
                   {save.isPending ? 'Saving…' : 'Save as Draft'}
                 </Button>
                 <Button
-                  disabled={save.isPending || !cvValid}
+                  disabled={save.isPending || !cvValid || (!draftOrReturned && !dirty)}
                   title={cvValid ? undefined : `Complete all sections first: ${missing.join(', ')}`}
                   onClick={() => save.mutate('SUBMITTED')}
                 >
-                  {save.isPending ? 'Submitting…' : 'Submit final version'}
+                  {save.isPending ? 'Submitting…' : 'Submit for review'}
                 </Button>
               </>
             ) : (
-              <Button onClick={() => setEditing(true)}>Edit</Button>
+              <>
+                <Button variant="outline" disabled={save.isPending} onClick={() => setEditing(true)}>Edit</Button>
+                {data?.cv && draftOrReturned && cvValid && <Button disabled={save.isPending} onClick={() => save.mutate('SUBMITTED')}>
+                  {save.isPending ? 'Submitting…' : 'Submit for review'}
+                </Button>}
+              </>
             )}
           </div>
         }
@@ -254,18 +271,23 @@ export default function MyCVPage() {
               data.cv.status === 'APPROVED' ? 'COMPLETED' : data.cv.status === 'REJECTED' ? 'REJECTED' : data.cv.status === 'SUBMITTED' ? 'IN_PROGRESS' : 'default'
             }
           >
-            {data.cv.status === 'SUBMITTED' ? 'Submitted — awaiting review' : data.cv.status.charAt(0) + data.cv.status.slice(1).toLowerCase()}
+            {data.cv.status === 'SUBMITTED' ? 'Awaiting supervisor review' : data.cv.status === 'REJECTED' ? 'Returned for correction' : data.cv.status.charAt(0) + data.cv.status.slice(1).toLowerCase()}
           </Badge>
+          {data.cv.submittedAt && data.cv.status !== 'DRAFT' && <span>Submitted: {formatDateTime(data.cv.submittedAt)}</span>}
+          {data.cv.status === 'SUBMITTED' && header?.supervisorName && <span>Reviewer: {header.supervisorName}</span>}
+          {data.cv.status === 'SUBMITTED' && !header?.supervisorName && <span className="text-amber-800">Reviewer not assigned — contact administrator.</span>}
+          {data.cv.status !== 'SUBMITTED' && data.cv.status !== 'DRAFT' && data.cv.reviewedByName && <span>Reviewed by: {data.cv.reviewedByName}{data.cv.reviewedAt ? ` · ${formatDateTime(data.cv.reviewedAt)}` : ''}</span>}
           {data.cv.status === 'REJECTED' && data.cv.reviewComment && (
             <span className="text-red-700">Supervisor comment: {data.cv.reviewComment}</span>
           )}
         </div>
       )}
 
-      {/* S3: all sections are mandatory — show what's still missing while editing. */}
-      {editing && !cvValid && (
+      {/* Show the next action before the user has to enter Edit. */}
+      {!cvValid && (editing || draftOrReturned) && (
         <div className="mb-4 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
           All sections are required. Please complete (or mark “Not Applicable” where offered): <strong>{missing.join(', ')}</strong>.
+          {!editing && <Button className="ml-3" size="sm" variant="outline" onClick={() => setEditing(true)}>Complete CV</Button>}
         </div>
       )}
 
@@ -276,7 +298,7 @@ export default function MyCVPage() {
             <div><div className="text-xs text-slate-500">Employee Code</div><div className="font-medium">{header?.employeeCode}</div></div>
             <div><div className="text-xs text-slate-500">Functional Role</div><div className="font-medium">{header?.functionalRole ?? '—'}</div></div>
             <div><div className="text-xs text-slate-500">Department</div><div className="font-medium">{header?.departmentName ?? '—'}</div></div>
-            <div><div className="text-xs text-slate-500">CV Version</div><div className="font-medium">v{data?.cv?.version ?? 1}</div></div>
+            <div><div className="text-xs text-slate-500">CV Version</div><div className="font-medium">{cvVersionLabel(data?.cv)}</div></div>
           </div>
         </CardContent>
       </Card>

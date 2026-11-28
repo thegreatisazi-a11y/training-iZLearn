@@ -14,7 +14,7 @@
  * filters only, and reads everything it prints. That is the whole point - see the note at the
  * top of utils/printDocument.ts.
  */
-import { PERMISSION_CATALOG, PERMISSION_CATEGORIES, type PermissionMatrix } from '@izlearn/shared';
+import { PERMISSION_CATALOG, PERMISSION_CATEGORIES, cvVersionLabel, JD_WORKFLOW_LABELS, type PermissionMatrix } from '@izlearn/shared';
 import type { AuthUser } from '../types';
 import { AppError } from '../utils/response';
 import { printTable, escapeHtml } from '../utils/printDocument';
@@ -427,7 +427,7 @@ export const PRINT_DOCUMENTS: Record<string, DocumentDef> = {
         entityType: 'JobDescription',
         entityId: jd.id,
         bodyHtml:
-          heading('Job Description', `${jd.title} · v${jd.version} · ${String(jd.status).replace(/_/g, ' ')}`) +
+          heading('Job Description', `${jd.title} · v${jd.version} · ${JD_WORKFLOW_LABELS[jd.workflowStatus]}`) +
           printTable(
             ['Field', 'Value'],
             [
@@ -436,12 +436,30 @@ export const PRINT_DOCUMENTS: Record<string, DocumentDef> = {
               ['Department', dash(jd.departmentName)],
               ['Functional Role', dash(jd.functionalRoleName)],
               ['JD Version', `v${jd.version}`],
-              ['Approved By', dash(jd.approvedByName)],
-              ['Acknowledged', jd.acknowledgedAt ? `Yes · ${formatDate(jd.acknowledgedAt)}` : 'Pending'],
+              ['Assigned By', dash(jd.assignedByName)],
+              ['Acknowledged on / by', jd.acknowledgedAt ? `${formatDateTime(jd.acknowledgedAt)} · ${dash(jd.employeeName)}` : 'Not acknowledged'],
+              ['Employee comment', dash(jd.acknowledgementComment)],
             ],
           ) +
           `<div class="section">Job Description Details</div>` +
           `<div>${sanitiseRichText(jd.content)}</div>`,
+      };
+    },
+  },
+
+  'jd-template': {
+    permission: ['jobDescription', 'print'],
+    async build({ requester, params }) {
+      if (!params.id) throw AppError.badRequest('A JD template is required.');
+      const template = await jdSvc.getTemplateForPrint(params.id, params.version === undefined ? undefined : Number(params.version), requester);
+      return {
+        title: `JD Template — Unassigned — ${template.title} — v${template.version}`,
+        entityType: 'JDTemplate', entityId: template.id,
+        bodyHtml: heading('JD Template — Unassigned', `${template.title} · v${template.version}`) +
+          printTable(['Field', 'Value'], [
+            ['Template title', template.title], ['Template version', `v${template.version}`],
+            ['Functional role', template.functionalRoleName], ['Department', template.departmentName],
+          ]) + '<div class="section">Template Content</div>' + `<div>${sanitiseRichText(template.content)}</div>`,
       };
     },
   },
@@ -584,10 +602,22 @@ export const PRINT_DOCUMENTS: Record<string, DocumentDef> = {
   },
 };
 
+// Downloading a single controlled document uses the same scoped renderer as Print.
+PRINT_DOCUMENTS['job-description-export'] = {
+  ...PRINT_DOCUMENTS['job-description'], permission: ['jobDescription', 'export'],
+};
+PRINT_DOCUMENTS['jd-template-export'] = {
+  ...PRINT_DOCUMENTS['jd-template'], permission: ['jobDescription', 'export'],
+};
+PRINT_DOCUMENTS['cv-export'] = {
+  ...PRINT_DOCUMENTS.cv, permission: ['cv', 'export'],
+};
+
 /* ------------------------------------------------------------- cv rendering */
 
 interface CvSnapshot {
   version?: number | null;
+  status?: string | null;
   languagesKnown?: string | null;
   languages?: Array<{ language?: string; read?: boolean; write?: boolean; understand?: boolean }> | null;
   qualifications?: Array<{ year?: string; degree?: string; specialization?: string; institute?: string }> | null;
@@ -633,7 +663,7 @@ function cvBody(header: CvHeader, cv: CvSnapshot, version: number): string {
 
   return (
     `<h1>Curriculum Vitae</h1>` +
-    `<div class="meta">${escapeHtml(header.employeeName)} (${escapeHtml(header.employeeCode)}) · ${escapeHtml(header.functionalRole ?? '')} · ${escapeHtml(header.departmentName ?? '')} · v${version}</div>` +
+    `<div class="meta">${escapeHtml(header.employeeName)} (${escapeHtml(header.employeeCode)}) · ${escapeHtml(header.functionalRole ?? '')} · ${escapeHtml(header.departmentName ?? '')} · ${escapeHtml(cvVersionLabel({ ...cv, version }))}</div>` +
     `<div class="section">Languages Known</div>${languagesBlock}` +
     `<div class="section">Educational Qualifications</div>` +
     printTable(

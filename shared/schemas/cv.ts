@@ -31,7 +31,7 @@ const languageItem = z.object({
   understand: z.boolean().optional(),
 });
 
-export const upsertCvSchema = z.object({
+const cvContentSchema = z.object({
   languagesKnown: optionalString,
   languages: z.array(languageItem).optional(),
   qualifications: z.array(qualification).optional(),
@@ -46,10 +46,36 @@ export const upsertCvSchema = z.object({
   experienceNotApplicable: z.coerce.boolean().optional(),
   trainingsNotApplicable: z.coerce.boolean().optional(),
   publicationsNotApplicable: z.coerce.boolean().optional(),
-  // Draft = private work-in-progress; Submitted = final copy sent to the supervisor for review.
+  // Draft = work-in-progress; Submitted = copy sent to the supervisor for review.
   status: z.enum(['DRAFT', 'SUBMITTED']).optional(),
 });
+type CvContent = z.infer<typeof cvContentSchema>;
+
+/** The same section checks are used by the form and the submission API. */
+export function missingCvSections(cv: CvContent): string[] {
+  const text = (value?: string) => !!value?.trim();
+  const missing: string[] = [];
+  if (!cv.languages?.some((row) => text(row.language)) && !text(cv.languagesKnown)) missing.push('Language(s) Known');
+  if (!cv.qualifications?.some((row) => [row.year, row.degree, row.specialization, row.institute].some(text))) missing.push('Educational Qualifications');
+  if (!text(cv.currentRole)) missing.push('Current Role');
+  if (!cv.experienceNotApplicable && !cv.experience?.some((row) => [row.organisation, row.role, row.responsibilities].some(text))) missing.push('Previous Positions');
+  if (!cv.trainingsNotApplicable && !cv.trainings?.some((row) => text(row.detail))) missing.push('Trainings / Seminars / Workshops');
+  if (!cv.publicationsNotApplicable && !cv.publications?.some((row) => text(row.detail))) missing.push('Publications / Memberships');
+  return missing;
+}
+
+export const upsertCvSchema = cvContentSchema.superRefine((cv, ctx) => {
+  if (cv.status !== 'SUBMITTED') return;
+  const missing = missingCvSections(cv);
+  if (missing.length) ctx.addIssue({ code: 'custom', message: `Complete all sections before submitting: ${missing.join(', ')}.`, path: ['status'] });
+});
 export type UpsertCvInput = z.infer<typeof upsertCvSchema>;
+
+/** Drafts do not claim a new submitted version, including in printed documents. */
+export function cvVersionLabel(cv?: { version?: number | null; status?: string | null } | null): string {
+  if (!cv || cv.version === 0) return 'Not submitted yet';
+  return cv.status === 'DRAFT' ? `Draft (last version: v${cv.version ?? 1})` : `v${cv.version ?? 1}`;
+}
 
 /** Supervisor's review decision on a submitted CV. A rejection requires a comment. */
 export const reviewCvSchema = z

@@ -13,6 +13,7 @@ import { RichTextEditor, importWordToHtml, importExcelToHtml } from '@/component
 import { svc } from '@/services';
 import { apiError } from '@/lib/axios';
 import { toast } from '@/store/uiStore';
+import { useAuthStore } from '@/store/authStore';
 
 interface JDTemplate {
   id: string;
@@ -20,6 +21,7 @@ interface JDTemplate {
   content?: string;
   functionalRoleId?: string | null;
   departmentId?: string | null;
+  version?: number | null;
 }
 
 /**
@@ -32,20 +34,21 @@ export default function JDTemplateEditorPage() {
   const isEdit = !!id;
   const navigate = useNavigate();
   const qc = useQueryClient();
+  const canAssign = useAuthStore((s) => s.hasPermission)('jobDescription', 'assign');
 
   const [form, setForm] = useState({ functionalRoleId: '', departmentId: '', title: '', content: '' });
   const [reason, setReason] = useState('');
   const [signOpen, setSignOpen] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [saveMode, setSaveMode] = useState<'TEMPLATE_ONLY' | 'ISSUE_REVISIONS'>('TEMPLATE_ONLY');
 
-  const { data: functionalRoles } = useQuery({ queryKey: ['designations', 'all'], queryFn: () => svc.master.listDesignations({ pageSize: 200 }) });
-  const { data: departments } = useQuery({ queryKey: ['departments', 'all'], queryFn: () => svc.departments.list({ pageSize: 200 }) });
-  const functionalRoleOptions = ((functionalRoles?.data ?? []) as { id: string; displayName: string }[]).map((d) => ({ value: d.id, label: d.displayName }));
-  const departmentOptions = ((departments?.data ?? []) as { id: string; name: string }[]).map((d) => ({ value: d.id, label: d.name }));
+  const { data: lookups, isError: lookupError, refetch: reloadLookups } = useQuery({ queryKey: ['jd-form-lookups'], queryFn: () => svc.jds.formLookups() });
+  const functionalRoleOptions = (lookups?.functionalRoles ?? []).map((d) => ({ value: d.id, label: d.displayName }));
+  const departmentOptions = (lookups?.departments ?? []).map((d) => ({ value: d.id, label: d.name }));
 
   // Edit mode: load the template BY ID (L-J9 — not from a 200-row list cache that would
   // silently show a blank form beyond 200 templates).
-  const { data: tpl, isLoading } = useQuery({
+  const { data: tpl, isLoading, isError, refetch } = useQuery({
     queryKey: ['jd-template', id],
     queryFn: () => svc.jds.getTemplate(id as string) as unknown as Promise<JDTemplate>,
     enabled: isEdit && !!id,
@@ -85,17 +88,18 @@ export default function JDTemplateEditorPage() {
         content: form.content,
         reasonForChange: reason.trim(),
         signature: sig,
-      }) as unknown as Promise<{ propagatedCount?: number }>,
+        saveMode,
+        expectedVersion: tpl?.version ?? 1,
+      }) as unknown as Promise<{ version: number; issuedCount: number; failedCount: number; notificationFailedCount: number; issuanceError: boolean }>,
     onSuccess: (res) => {
-      const n = res?.propagatedCount ?? 0;
-      toast.success(
-        n > 0
-          ? `Template updated — a new version was sent to ${n} employee${n === 1 ? '' : 's'} to acknowledge.`
-          : 'Template updated.',
-      );
+      if (res.issuanceError || res.failedCount) toast.error(`Template v${res.version} saved. ${res.issuedCount} revisions issued; ${res.issuanceError ? 'revisions could not all be issued' : `${res.failedCount} could not be issued`}. Check the assigned JDs.`);
+      else if (res.notificationFailedCount) toast.error(`Template v${res.version} saved and ${res.issuedCount} revisions issued, but ${res.notificationFailedCount} notifications could not be queued.`);
+      else toast.success(saveMode === 'TEMPLATE_ONLY' ? `Template v${res.version} saved for future assignments.` : `Template v${res.version} saved; ${res.issuedCount} revisions issued for fresh acknowledgement.`);
       qc.invalidateQueries({ queryKey: ['jd-templates'] });
       // L-J8: the fan-out publishes new JD versions, so refresh the admin JD list too.
       qc.invalidateQueries({ queryKey: ['jds'] });
+      qc.invalidateQueries({ queryKey: ['jd-template-history', id] });
+      qc.invalidateQueries({ queryKey: ['jd-assignment-check'] });
       navigate('/job-descriptions');
     },
     onError: (e) => toast.error(apiError(e)),
@@ -119,6 +123,7 @@ export default function JDTemplateEditorPage() {
   const valid = !!form.functionalRoleId && !!form.title.trim() && !!form.content.trim();
 
   if (isEdit && isLoading) return <PageLoader />;
+  if (isEdit && (isError || !tpl)) return <div role="alert">Unable to load this JD template. <Button variant="outline" onClick={() => void refetch()}>Retry</Button></div>;
 
   return (
     <div>
@@ -141,9 +146,12 @@ export default function JDTemplateEditorPage() {
             </label>
             <Button variant="outline" onClick={() => navigate('/job-descriptions')}>Cancel</Button>
             {isEdit ? (
-              <Button disabled={!valid || reason.trim().length < 5} onClick={() => setSignOpen(true)}>Save &amp; Sign…</Button>
+              <>
+                <Button variant="outline" disabled={!valid || reason.trim().length < 5 || updateMut.isPending || !lookups} onClick={() => { setSaveMode('TEMPLATE_ONLY'); setSignOpen(true); }}>Save template only</Button>
+                {canAssign && <Button disabled={!valid || reason.trim().length < 5 || updateMut.isPending || !lookups} onClick={() => { setSaveMode('ISSUE_REVISIONS'); setSignOpen(true); }}>Save and issue revisions</Button>}
+              </>
             ) : (
-              <Button disabled={!valid || createMut.isPending} onClick={() => createMut.mutate()}>{createMut.isPending ? 'Saving…' : 'Create Template'}</Button>
+              <Button disabled={!valid || createMut.isPending || !lookups} onClick={() => createMut.mutate()}>{createMut.isPending ? 'Saving…' : 'Create Template'}</Button>
             )}
           </div>
         }
@@ -151,6 +159,7 @@ export default function JDTemplateEditorPage() {
 
       <Card className="mb-4">
         <CardContent>
+          {lookupError && <p role="alert">Unable to load the JD role and department options. <Button variant="outline" onClick={() => void reloadLookups()}>Retry</Button></p>}
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             <Field label="Functional Role" required>
               <Select options={functionalRoleOptions} placeholder="Select…" value={form.functionalRoleId} onChange={(e) => setForm({ ...form, functionalRoleId: e.target.value })} />
@@ -168,8 +177,8 @@ export default function JDTemplateEditorPage() {
           {isEdit && (
             <>
               <div className="mb-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                Saving will publish a new version of this master JD to every employee currently assigned a Job Description from it.
-                Each of them will need to acknowledge the updated version again; their previous version is kept in Version History.
+                Save template only updates the template for future assignments. Save and issue revisions replaces the content of current awaiting, acknowledged or returned JDs from this template within your assignment scope, including employee-specific changes, and requires fresh acknowledgement. Previous versions and return comments remain in Version History. Withdrawn and superseded JDs are excluded.
+                {!canAssign && <p className="mt-2">Issuing revisions also requires Assign / Revise / Withdraw JDs permission.</p>}
               </div>
               <Field label="Reason for change" required>
                 <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="At least 5 characters" />
@@ -182,7 +191,7 @@ export default function JDTemplateEditorPage() {
       <ESignatureModal
         open={signOpen}
         onClose={() => setSignOpen(false)}
-        title="Sign — Edit JD Template"
+        title={saveMode === 'ISSUE_REVISIONS' ? 'Sign — Save template and issue revisions' : 'Sign — Save template only'}
         defaultMeaning="Approved"
         onConfirm={async (sig) => {
           await updateMut.mutateAsync(sig);

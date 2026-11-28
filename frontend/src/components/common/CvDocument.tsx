@@ -1,4 +1,5 @@
 import { Card, CardContent } from '@/components/ui/card';
+import { cvVersionLabel } from '@izlearn/shared';
 
 /**
  * Read-only, formatted Curriculum Vitae layout shared by "My CV" (read mode) and
@@ -16,6 +17,7 @@ export interface CvDocHeader {
 export interface CvDocLanguage { language?: string; read?: boolean; write?: boolean; understand?: boolean }
 export interface CvDocData {
   version?: number;
+  status?: string | null;
   languagesKnown?: string | null;
   languages?: CvDocLanguage[];
   qualifications?: { year?: string; degree?: string; specialization?: string; institute?: string }[];
@@ -64,7 +66,7 @@ export function CvDocument({ header, cv }: { header?: CvDocHeader; cv?: CvDocDat
               <div><div className="text-xs text-slate-500">Employee Code</div><div className="font-medium">{header.employeeCode}</div></div>
               <div><div className="text-xs text-slate-500">Functional Role</div><div className="font-medium">{header.functionalRole ?? '—'}</div></div>
               <div><div className="text-xs text-slate-500">Department</div><div className="font-medium">{header.departmentName ?? '—'}</div></div>
-              <div><div className="text-xs text-slate-500">CV Version</div><div className="font-medium">v{cv?.version ?? 1}</div></div>
+              <div><div className="text-xs text-slate-500">CV Version</div><div className="font-medium">{cvVersionLabel(cv)}</div></div>
             </div>
           </CardContent>
         </Card>

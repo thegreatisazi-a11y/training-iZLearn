@@ -12,7 +12,8 @@ import { PageLoader } from '@/components/ui/spinner';
 import { CvDocument } from '@/components/common/CvDocument';
 import { CvReviewActions } from '@/components/common/CvReviewActions';
 import { svc } from '@/services';
-import { printDocument } from '@/lib/printDocument';
+import { printDocument, downloadDocumentPdf } from '@/lib/printDocument';
+import { useAuthStore } from '@/store/authStore';
 
 interface TeamRow {
   id: string;
@@ -44,6 +45,8 @@ const cvStatusLabel = (s?: string | null) =>
   s === 'SUBMITTED' ? 'Submitted' : s ? s.charAt(0) + s.slice(1).toLowerCase() : '';
 
 export default function TeamCVsPage() {
+  const canPrint = useAuthStore((s) => s.hasPermission)('cv', 'print');
+  const canExport = useAuthStore((s) => s.hasPermission)('cv', 'export');
   const qc = useQueryClient();
   const [page, setPage] = useState(1);
   const [viewUserId, setViewUserId] = useState<string | null>(null);
@@ -169,9 +172,12 @@ export default function TeamCVsPage() {
         title={cvData?.header ? `CV — ${cvData.header.employeeName}` : 'Curriculum Vitae'}
         footer={
           <>
-            <Button variant="outline" onClick={handlePrint} disabled={!cvData?.cv}>
+            {canPrint && <Button variant="outline" onClick={handlePrint} disabled={!cvData?.cv}>
               <Printer className="h-4 w-4" /> Print / PDF
-            </Button>
+            </Button>}
+            {canExport && <Button variant="outline" disabled={!cvData?.cv || !viewUserId} onClick={() => void downloadDocumentPdf('cv-export', { userId: viewUserId })}>
+              Export PDF
+            </Button>}
             <Button variant="outline" onClick={() => setViewUserId(null)}>Close</Button>
           </>
         }

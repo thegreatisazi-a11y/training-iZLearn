@@ -2,9 +2,9 @@ import { useState } from 'react';
 import { useOnEscape } from '@/hooks/useOnEscape';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Plus, X, Eye, Printer } from 'lucide-react';
+import { Plus, X, Eye, Printer, History } from 'lucide-react';
 import DOMPurify from 'dompurify';
-import { printDocument } from '@/lib/printDocument';
+import { printDocument, downloadDocumentPdf } from '@/lib/printDocument';
 import { PageHeader } from '@/components/common/PageHeader';
 import { DataTable, Column } from '@/components/common/DataTable';
 import { ESignatureModal, ESignaturePayload } from '@/components/common/ESignatureModal';
@@ -21,13 +21,15 @@ import { Spinner } from '@/components/ui/spinner';
 import { useAuthStore } from '@/store/authStore';
 import { toast } from '@/store/uiStore';
 import { apiError } from '@/lib/axios';
-import { formatDate } from '@/lib/format';
+import { formatDate, formatDateTime } from '@/lib/format';
 import { svc } from '@/services';
+import { JD_WORKFLOW_LABELS, jdWorkflowStatus, type JdWorkflowStatus } from '@izlearn/shared';
 
 interface JD {
   id: string;
   title: string;
   version: number;
+  nextVersion?: number;
   status: string;
   content: string;
   userId?: string;
@@ -38,6 +40,14 @@ interface JD {
   approvedByName?: string | null;
   approvedAt?: string | null;
   acknowledgedAt?: string | null;
+  acknowledgementComment?: string | null;
+  acknowledgementText?: string | null;
+  workflowStatus?: JdWorkflowStatus;
+  assignedByName?: string | null;
+  assignedAt?: string | null;
+  employeeCode?: string | null;
+  departmentName?: string | null;
+  functionalRoleName?: string | null;
 }
 
 interface JDTemplate {
@@ -46,6 +56,10 @@ interface JDTemplate {
   content?: string;
   functionalRoleId?: string | null;
   departmentId?: string | null;
+  version?: number | null;
+  departmentName?: string | null;
+  functionalRoleName?: string | null;
+  updatedAt?: string;
 }
 
 // I4: assignment is now template-driven — pick a template (by title), then edit the copy.
@@ -54,32 +68,35 @@ const emptyAssign = { userId: '', templateId: '', departmentId: '', title: '', c
 export default function JDPage() {
   const qc = useQueryClient();
   const navigate = useNavigate();
-  const canWrite = useAuthStore((s) => s.hasPermission)('jobDescription', 'write');
-  const canApprove = useAuthStore((s) => s.hasPermission)('jobDescription', 'approve');
+  const canAssign = useAuthStore((s) => s.hasPermission)('jobDescription', 'assign');
+  const canCreateTemplate = useAuthStore((s) => s.hasPermission)('jobDescription', 'create');
+  const canEditTemplate = useAuthStore((s) => s.hasPermission)('jobDescription', 'edit');
   const canPrint = useAuthStore((s) => s.hasPermission)('jobDescription', 'print');
+  const canExport = useAuthStore((s) => s.hasPermission)('jobDescription', 'export');
 
   const [tab, setTab] = useState('jds');
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
-  // I3: the JD list defaults to Active; inactive (obsolete) JDs are shown only via the filter.
-  const [activeFilter, setActiveFilter] = useState<'all' | 'active' | 'inactive'>('active');
+  const [workflowFilter, setWorkflowFilter] = useState('current');
   const [creating, setCreating] = useState(false);
   const [assignForm, setAssignForm] = useState(emptyAssign);
   const [assignSignOpen, setAssignSignOpen] = useState(false);
   const [editing, setEditing] = useState<JD | null>(null);
   const [editForm, setEditForm] = useState({ title: '', content: '', departmentId: '', functionalRoleId: '' });
   const [editSignOpen, setEditSignOpen] = useState(false);
-  const [signTarget, setSignTarget] = useState<{ jd: JD; action: 'APPROVE' | 'REJECT' | 'OBSOLETE' | 'REACTIVATE' } | null>(null);
+  const [signTarget, setSignTarget] = useState<{ jd: JD; action: 'OBSOLETE' } | null>(null);
   const [drawer, setDrawer] = useState<JD | null>(null);
   useOnEscape(!!drawer, () => setDrawer(null)); // the detail drawer isn't a shared Dialog — close on Esc
   const [viewing, setViewing] = useState<JD | null>(null);
   const [viewingTemplate, setViewingTemplate] = useState<JDTemplate | null>(null);
+  const [templateHistoryId, setTemplateHistoryId] = useState<string | null>(null);
 
   const meId = useAuthStore((s) => s.user?.id);
 
   // Select option sources.
-  const { data: users } = useQuery({ queryKey: ['users', 'all'], queryFn: () => svc.users.list({ pageSize: 1000, includeInactive: true }) });
-  const { data: departments } = useQuery({ queryKey: ['departments', 'all'], queryFn: () => svc.departments.list({ pageSize: 200 }) });
+  const canViewUsers = useAuthStore((s) => s.hasPermission)('userManagement', 'view');
+  const { data: users } = useQuery({ queryKey: ['users', 'all'], queryFn: () => svc.users.list({ pageSize: 1000, includeInactive: true }), enabled: canViewUsers });
+  const { data: lookups } = useQuery({ queryKey: ['jd-form-lookups'], queryFn: () => svc.jds.formLookups(), enabled: canAssign || canCreateTemplate || canEditTemplate });
   // Assign JD only to the supervisor's OWN team members — and never to themselves.
   // Loaded only when the Assign dialog is open.
   const { data: teamData } = useQuery({
@@ -94,19 +111,25 @@ export default function JDPage() {
   const userName = new Map(((users?.data ?? []) as { id: string; fullName: string }[]).map((u) => [u.id, u.fullName]));
   // Employee code (employeeId) per user, for the JD document header.
   const userCode = new Map(((users?.data ?? []) as { id: string; employeeId?: string }[]).map((u) => [u.id, u.employeeId ?? '']));
-  const departmentOptions = ((departments?.data ?? []) as { id: string; name: string }[]).map((d) => ({ value: d.id, label: d.name }));
+  const departmentOptions = (lookups?.departments ?? []).map((d) => ({ value: d.id, label: d.name }));
   // D-JD1: JD templates are keyed by Functional Role (DesignationMaster).
-  const { data: functionalRoles } = useQuery({ queryKey: ['designations', 'all'], queryFn: () => svc.master.listDesignations({ pageSize: 200 }) });
-  const frList = (functionalRoles?.data ?? []) as { id: string; displayName: string }[];
+  const frList = lookups?.functionalRoles ?? [];
   const functionalRoleOptions = frList.map((d) => ({ value: d.id, label: d.displayName }));
   const frName = new Map(frList.map((d) => [d.id, d.displayName]));
-  const deptName = new Map(((departments?.data ?? []) as { id: string; name: string }[]).map((d) => [d.id, d.name]));
+  const deptName = new Map((lookups?.departments ?? []).map((d) => [d.id, d.name]));
 
   // JD-6: filter by lifecycle state on the SERVER so pagination and totals are correct.
-  const { data, isLoading } = useQuery({
-    queryKey: ['jds', { page, search, activeFilter }],
-    queryFn: () => svc.jds.list({ page, search: search || undefined, status: activeFilter }),
+  const { data, isLoading, isError, refetch } = useQuery({
+    queryKey: ['jds', { page, search, workflowFilter }],
+    queryFn: () => svc.jds.list({ page, search: search || undefined, status: workflowFilter }),
   });
+  const counts = (data as unknown as { counts?: Record<string, number> })?.counts;
+  const workflow = (jd: JD) => jd.workflowStatus ?? jdWorkflowStatus(jd);
+  const workflowBadge = (jd: JD) => <Badge tone={workflow(jd) === 'ACKNOWLEDGED' ? 'COMPLETED' : workflow(jd) === 'RETURNED' ? 'REJECTED' : 'PENDING'}>{JD_WORKFLOW_LABELS[workflow(jd)]}</Badge>;
+  function openRevision(jd: JD) {
+    setEditing(jd);
+    setEditForm({ title: jd.title, content: jd.content, departmentId: jd.departmentId ?? '', functionalRoleId: jd.functionalRoleId ?? '' });
+  }
 
   const { data: templates, isLoading: tplLoading } = useQuery({
     queryKey: ['jd-templates'],
@@ -114,6 +137,19 @@ export default function JDPage() {
     enabled: tab === 'templates' || creating,
   });
   const templateList = (templates?.data ?? []) as unknown as JDTemplate[];
+  const { data: assignmentCheck, isFetching: checkingAssignment, isError: assignmentCheckError, refetch: recheckAssignment } = useQuery({
+    queryKey: ['jd-assignment-check', assignForm.userId, assignForm.templateId],
+    queryFn: () => svc.jds.assignmentCheck(assignForm.userId, assignForm.templateId) as Promise<{ existing: JD | null }>,
+    enabled: creating && !!assignForm.userId && !!assignForm.templateId && canAssign,
+    staleTime: 0,
+  });
+  const existingAssignment = assignmentCheck?.existing;
+  const { data: templateHistory, isLoading: historyLoading, isError: historyError, refetch: reloadHistory } = useQuery({
+    queryKey: ['jd-template-history', templateHistoryId],
+    queryFn: () => svc.jds.templateHistory(templateHistoryId!) as Promise<JDTemplate[]>,
+    enabled: !!templateHistoryId,
+  });
+  const templateParams = (template: JDTemplate) => ({ id: template.id, version: String(template.version ?? 1) });
   // I4: searchable template picker — selecting a Title pre-fills (editable) Dept/Title/Content.
   const templateOptions: SearchOption[] = templateList.map((t) => ({
     value: t.id,
@@ -150,17 +186,9 @@ export default function JDPage() {
     onSuccess: () => {
       toast.success('JD assigned');
       qc.invalidateQueries({ queryKey: ['jds'] });
+      qc.invalidateQueries({ queryKey: ['jd-assignment-check'] });
       setCreating(false);
       setAssignForm(emptyAssign);
-    },
-    onError: (e) => toast.error(apiError(e)),
-  });
-
-  const transitionMut = useMutation({
-    mutationFn: ({ id, body }: { id: string; body: Record<string, unknown> }) => svc.jds.transition(id, body),
-    onSuccess: () => {
-      toast.success('Job description updated');
-      qc.invalidateQueries({ queryKey: ['jds'] });
     },
     onError: (e) => toast.error(apiError(e)),
   });
@@ -168,7 +196,8 @@ export default function JDPage() {
   const editMut = useMutation({
     mutationFn: (signature: ESignaturePayload) => {
       const { reason, ...sig } = signature;
-      return svc.jds.update(editing!.id, {
+      const issue = editing!.status === 'OBSOLETE' ? svc.jds.reviseFromHistory : svc.jds.update;
+      return issue(editing!.id, {
         title: editForm.title,
         content: editForm.content,
         departmentId: editForm.departmentId || undefined,
@@ -180,6 +209,7 @@ export default function JDPage() {
     onSuccess: () => {
       toast.success('Job description updated');
       qc.invalidateQueries({ queryKey: ['jds'] });
+      qc.invalidateQueries({ queryKey: ['jd-assignment-check'] });
       setEditing(null);
       setEditSignOpen(false);
     },
@@ -188,18 +218,20 @@ export default function JDPage() {
 
   const signMut = useMutation({
     mutationFn: ({ sig, reason }: { sig: ESignaturePayload; reason: string }) =>
-      svc.jds.transition(signTarget!.jd.id, { action: signTarget!.action, signature: sig, reasonForChange: reason }),
+      svc.jds.withdraw(signTarget!.jd.id, { signature: sig, reasonForChange: reason }),
     onSuccess: () => {
       toast.success('Decision recorded');
       qc.invalidateQueries({ queryKey: ['jds'] });
+      qc.invalidateQueries({ queryKey: ['jd-assignment-check'] });
+      setSignTarget(null);
     },
     onError: (e) => toast.error(apiError(e)),
   });
 
   const jdEmployeeName = (jd: JD) => jd.userFullName ?? (jd.userId ? userName.get(jd.userId) ?? '—' : '—');
-  const jdEmployeeCode = (jd: JD) => (jd.userId ? userCode.get(jd.userId) || '—' : '—');
-  const jdDepartment = (jd: JD) => (jd.departmentId ? deptName.get(jd.departmentId) ?? '—' : '—');
-  const jdRole = (jd: JD) => (jd.functionalRoleId ? frName.get(jd.functionalRoleId) ?? '—' : '—');
+  const jdEmployeeCode = (jd: JD) => jd.employeeCode || (jd.userId ? userCode.get(jd.userId) || '—' : '—');
+  const jdDepartment = (jd: JD) => jd.departmentName || (jd.departmentId ? deptName.get(jd.departmentId) ?? '—' : '—');
+  const jdRole = (jd: JD) => jd.functionalRoleName || (jd.functionalRoleId ? frName.get(jd.functionalRoleId) ?? '—' : '—');
 
   // The server re-reads the JD and renders the PDF, so only the id travels.
   const printJD = (jd: JD) => void printDocument('job-description', { id: jd.id });
@@ -226,23 +258,9 @@ export default function JDPage() {
         </button>
       ),
     },
-    { key: 'status', header: 'Status', render: (r) => <Badge tone={r.status}>{r.status.replace(/_/g, ' ')}</Badge> },
-    { key: 'approvedBy', header: 'Approved By', render: (r) => r.approvedByName ?? (r.approvedBy ? userName.get(r.approvedBy) ?? r.approvedBy : '—') },
-    {
-      key: 'acknowledgedAt',
-      header: 'Acknowledged',
-      render: (r) =>
-        r.acknowledgedAt ? (
-          <span className="text-green-700">Yes · {formatDate(r.acknowledgedAt)}</span>
-        ) : (
-          <span className="text-slate-400">Pending</span>
-        ),
-    },
-    {
-      key: 'active',
-      header: 'Active',
-      render: (r) => (isJdActive(r) ? <Badge tone="APPROVED">Active</Badge> : <Badge tone="WAIVED">Inactive</Badge>),
-    },
+    { key: 'version', header: 'Version', render: (r) => `v${r.version}` },
+    { key: 'workflowStatus', header: 'Workflow Status', render: workflowBadge },
+    { key: 'assignedByName', header: 'Assigned By', render: (r) => r.assignedByName ?? r.approvedByName ?? '—' },
     {
       key: 'actions',
       header: '',
@@ -257,49 +275,29 @@ export default function JDPage() {
               <Printer className="h-4 w-4" /> Print
             </Button>
           )}
-          {canWrite && r.status === 'DRAFT' && (
-            <Button size="sm" variant="outline" onClick={() => transitionMut.mutate({ id: r.id, body: { action: 'SUBMIT_FOR_REVIEW' } })}>
-              Submit for review
-            </Button>
-          )}
+          {canExport && <Button size="sm" variant="outline" onClick={() => void downloadDocumentPdf('job-description-export', { id: r.id })}>
+            Export PDF
+          </Button>}
           {/* I2: Edit is available on any non-obsolete JD (draft/under-review/approved/rejected) — controlled, e-signed. */}
-          {canWrite && r.status !== 'OBSOLETE' && (
+          {canAssign && r.status !== 'OBSOLETE' && (
             <Button
               size="sm"
               variant="outline"
-              onClick={() => {
-                setEditing(r);
-                setEditForm({
-                  title: r.title,
-                  content: r.content,
-                  departmentId: r.departmentId ?? '',
-                  functionalRoleId: r.functionalRoleId ?? '',
-                });
-              }}
+              onClick={() => openRevision(r)}
             >
-              Edit
+              {r.status === 'REJECTED' ? 'Revise and reissue' : 'Revise'}
             </Button>
           )}
-          {canApprove && r.status === 'UNDER_REVIEW' && (
-            <>
-              <Button size="sm" onClick={() => setSignTarget({ jd: r, action: 'APPROVE' })}>
-                Approve
-              </Button>
-              <Button size="sm" variant="danger" onClick={() => setSignTarget({ jd: r, action: 'REJECT' })}>
-                Reject
-              </Button>
-            </>
-          )}
           {/* I1: deactivating a JD requires an electronic signature. */}
-          {canWrite && isJdActive(r) && (
+          {canAssign && (isJdActive(r) || r.status === 'REJECTED') && (
             <Button size="sm" variant="danger" onClick={() => setSignTarget({ jd: r, action: 'OBSOLETE' })}>
-              Deactivate
+              Withdraw
             </Button>
           )}
           {/* Restore: reactivate a deactivated (obsolete) JD — e-signed. */}
-          {canWrite && r.status === 'OBSOLETE' && (
-            <Button size="sm" variant="outline" onClick={() => setSignTarget({ jd: r, action: 'REACTIVATE' })}>
-              Activate
+          {canAssign && r.status === 'OBSOLETE' && (
+            <Button size="sm" variant="outline" onClick={() => openRevision(r)}>
+              Create revision from this version
             </Button>
           )}
         </div>
@@ -309,8 +307,9 @@ export default function JDPage() {
 
   const templateColumns: Column<JDTemplate>[] = [
     { key: 'title', header: 'Title', render: (r) => <span className="font-medium text-slate-800">{r.title}</span> },
-    { key: 'functionalRole', header: 'Functional Role', render: (r) => (r.functionalRoleId ? frName.get(r.functionalRoleId) ?? '—' : '—') },
-    { key: 'departmentName', header: 'Department', render: (r) => (r.departmentId ? deptName.get(r.departmentId) ?? '—' : 'Any') },
+    { key: 'version', header: 'Version', render: (r) => `v${r.version ?? 1}` },
+    { key: 'functionalRole', header: 'Functional Role', render: (r) => r.functionalRoleName ?? (r.functionalRoleId ? frName.get(r.functionalRoleId) ?? '—' : '—') },
+    { key: 'departmentName', header: 'Department', render: (r) => r.departmentName ?? (r.departmentId ? deptName.get(r.departmentId) ?? '—' : 'Any') },
     {
       key: 'actions',
       header: '',
@@ -320,7 +319,10 @@ export default function JDPage() {
           <Button size="sm" variant="outline" onClick={() => setViewingTemplate(r)}>
             <Eye className="h-4 w-4" /> View
           </Button>
-          {canWrite && (
+          {canPrint && <Button size="sm" variant="outline" onClick={() => void printDocument('jd-template', templateParams(r))}><Printer className="h-4 w-4" /> Print</Button>}
+          {canExport && <Button size="sm" variant="outline" onClick={() => void downloadDocumentPdf('jd-template-export', templateParams(r))}>Export PDF</Button>}
+          <Button size="sm" variant="outline" onClick={() => setTemplateHistoryId(r.id)}><History className="h-4 w-4" /> History</Button>
+          {canEditTemplate && (
             <Button size="sm" variant="outline" onClick={() => navigate(`/job-descriptions/templates/${r.id}`)}>
               Edit
             </Button>
@@ -334,15 +336,15 @@ export default function JDPage() {
     <div>
       <PageHeader
         title="Job Descriptions"
-        description="Role-specific JDs with approval workflow"
+        description="Assigned job descriptions, employee acknowledgements and revision history"
         actions={
           tab === 'jds'
-            ? canWrite && (
+            ? canAssign && (
                 <Button onClick={() => setCreating(true)}>
                   <Plus className="h-4 w-4" /> Assign JD
                 </Button>
               )
-            : canWrite && (
+            : canCreateTemplate && (
                 <Button onClick={() => navigate('/job-descriptions/templates/new')}>
                   <Plus className="h-4 w-4" /> New JD Template
                 </Button>
@@ -361,27 +363,30 @@ export default function JDPage() {
 
       {tab === 'jds' && (
         <>
+          <div className="my-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
+            {[
+              ['awaiting', 'Awaiting acknowledgement'], ['acknowledged', 'Acknowledged'],
+              ['returned', 'Returned for correction'], ['history', 'History'],
+            ].map(([value, label]) => <button key={value} type="button" aria-label={`Show ${label.toLowerCase()}`} aria-pressed={workflowFilter === value}
+              onClick={() => { setWorkflowFilter(workflowFilter === value ? 'current' : value); setPage(1); }}
+              className={`rounded-md border bg-white p-4 text-left ${workflowFilter === value ? 'border-primary ring-1 ring-primary' : 'border-slate-200'}`}>
+              <span className="block text-2xl font-semibold">{counts?.[value] ?? 0}</span><span className="text-sm text-slate-500">{label}</span>
+            </button>)}
+          </div>
           <div className="my-4 flex flex-wrap items-center gap-3">
             <Input
               className="max-w-xs"
-              placeholder="Search user, title, status, approver…"
+              placeholder="Search user, title or workflow status…"
               value={search}
               onChange={(e) => {
                 setSearch(e.target.value);
                 setPage(1);
               }}
             />
-            <Select
-              className="max-w-[180px]"
-              options={[
-                { value: 'active', label: 'Active' },
-                { value: 'inactive', label: 'Inactive' },
-                { value: 'all', label: 'All' },
-              ]}
-              value={activeFilter}
-              onChange={(e) => { setActiveFilter(e.target.value as 'all' | 'active' | 'inactive'); setPage(1); }}
-            />
+            <span className="text-sm text-slate-500">{workflowFilter === 'current' ? 'All current JDs, including returned JDs' : 'Click the selected card again to show all current JDs'}</span>
+            {workflowFilter !== 'current' && <Button variant="outline" size="sm" onClick={() => { setWorkflowFilter('current'); setPage(1); }}>Show all current JDs</Button>}
           </div>
+          {isError && <div role="alert">Unable to load job descriptions. <Button variant="outline" onClick={() => void refetch()}>Retry</Button></div>}
           <DataTable<JD>
             columns={columns}
             rows={(data?.data ?? []) as unknown as JD[]}
@@ -412,12 +417,12 @@ export default function JDPage() {
             <Button variant="outline" onClick={() => setCreating(false)} disabled={assignMut.isPending}>
               Cancel
             </Button>
-            <Button
+            {!existingAssignment && <Button
               onClick={() => setAssignSignOpen(true)}
-              disabled={assignMut.isPending || !assignForm.userId || !assignForm.templateId || !assignForm.title || !assignForm.content}
+              disabled={assignMut.isPending || checkingAssignment || assignmentCheckError || !assignmentCheck || !assignForm.userId || !assignForm.templateId || !assignForm.title || !assignForm.content || !lookups}
             >
               {assignMut.isPending ? 'Saving…' : 'Assign & Sign…'}
-            </Button>
+            </Button>}
           </>
         }
       >
@@ -436,8 +441,19 @@ export default function JDPage() {
             emptyText="No templates found"
           />
         </Field>
+        {checkingAssignment && <p className="mb-3 text-sm">Checking existing assignment…</p>}
+        {assignmentCheckError && <p role="alert">Unable to check the existing assignment. <Button variant="outline" onClick={() => void recheckAssignment()}>Retry</Button></p>}
+        {existingAssignment && <div className="mb-4 rounded border border-amber-200 bg-amber-50 p-3 text-sm">
+          <p>{jdEmployeeName(existingAssignment)} already has this JD: v{existingAssignment.version} — {JD_WORKFLOW_LABELS[workflow(existingAssignment)]}.</p>
+          <p className="my-2">Revise the existing assignment to preserve its employee-specific content and version history.</p>
+          <div className="flex gap-2">
+            <Button variant="outline" onClick={() => setViewing(existingAssignment)}>View existing JD</Button>
+            <Button onClick={() => { setCreating(false); openRevision(existingAssignment); }}>Revise existing assignment</Button>
+          </div>
+        </div>}
+        {!existingAssignment && <>
         <p className="mb-2 text-xs text-slate-500">
-          Selecting a template fills in the Department, Title and Content below. You can edit them for this assignment — your edits do not change the template. The JD is assigned directly (approved) and the user is notified to acknowledge.
+          Selecting a template fills in the Department, Title and Content below. You can edit them for this assignment; your edits do not change the template. The employee will be notified to acknowledge the assigned JD.
         </p>
         <Field label="Department">
           <Select options={[{ value: '', label: 'Use template / user department' }, ...departmentOptions]} value={assignForm.departmentId} onChange={(e) => setAssignForm({ ...assignForm, departmentId: e.target.value })} />
@@ -450,6 +466,7 @@ export default function JDPage() {
               renders it as formatted, human-readable content (and still emits HTML). */}
           <RichTextEditor value={assignForm.content} onChange={(html) => setAssignForm({ ...assignForm, content: html })} minHeightClass="min-h-[180px]" />
         </Field>
+        </>}
       </Dialog>
 
       <ESignatureModal
@@ -468,22 +485,23 @@ export default function JDPage() {
         open={!!editing}
         onClose={() => setEditing(null)}
         className="max-w-2xl"
-        title={`Edit Job Description${editing?.userFullName ? ` — ${editing.userFullName}` : ''}`}
+        title={`${editing?.status === 'OBSOLETE' ? 'Create revision from historical JD' : 'Revise and reissue JD'}${editing?.userFullName ? ` — ${editing.userFullName}` : ''}`}
         footer={
           <>
             <Button variant="outline" onClick={() => setEditing(null)}>
               Cancel
             </Button>
             <Button disabled={!editForm.title || !editForm.content} onClick={() => setEditSignOpen(true)}>
-              Save &amp; Sign…
+              Issue revision &amp; Sign…
             </Button>
           </>
         }
       >
-        {editing?.status === 'APPROVED' && (
+        {editing?.acknowledgementComment && <p className="mb-3 rounded border border-amber-200 p-3 text-sm">Employee return comment: {editing.acknowledgementComment}</p>}
+        {editing?.status === 'OBSOLETE' && <p className="mb-3 text-sm">This historical version will stay unchanged. Its content will be issued as {editing.nextVersion ? `v${editing.nextVersion}` : 'a new version after the latest revision'}, requiring fresh acknowledgement.</p>}
+        {(editing?.status === 'APPROVED' || editing?.status === 'REJECTED') && (
           <div className="mb-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-            This JD is assigned to the employee. Saving will publish a new version (v{(editing.version ?? 1) + 1}) and re-send it for
-            acknowledgement — the employee must acknowledge the updated version again. The current version is kept in the JD's version history.
+            {editing.status === 'REJECTED' ? 'This JD was returned for correction. Issuing the revised JD' : 'Issuing this revision'} will create v{editing.nextVersion ?? (editing.version ?? 1) + 1} and request fresh acknowledgement. v{editing.version ?? 1} will remain in Version History.
           </div>
         )}
         <div className="grid grid-cols-2 gap-3">
@@ -505,7 +523,7 @@ export default function JDPage() {
       <ESignatureModal
         open={editSignOpen}
         onClose={() => setEditSignOpen(false)}
-        title="Sign — Edit Job Description"
+        title="Sign — Issue JD revision"
         defaultMeaning="Approved"
         requireReason
         onConfirm={async (sig) => { await editMut.mutateAsync(sig); }}
@@ -526,6 +544,9 @@ export default function JDPage() {
                 <Printer className="h-4 w-4" /> Print
               </Button>
             )}
+            {canExport && viewing && <Button variant="outline" onClick={() => void downloadDocumentPdf('job-description-export', { id: viewing.id })}>
+              Export PDF
+            </Button>}
             <Button onClick={() => setViewing(null)}>Close</Button>
           </>
         }
@@ -540,7 +561,7 @@ export default function JDPage() {
                   <div className="text-xs text-slate-500">{viewing.title}</div>
                 </div>
                 {/* Version is shown once in the metadata grid below (JD Version). */}
-                <Badge tone={viewing.status}>{viewing.status.replace(/_/g, ' ')}</Badge>
+                {workflowBadge(viewing)}
               </div>
             </div>
             <dl className="grid grid-cols-2 gap-x-6 gap-y-3 border-x border-slate-200 px-4 py-4 text-slate-700 sm:grid-cols-3">
@@ -549,8 +570,9 @@ export default function JDPage() {
               <div><dt className="text-xs uppercase tracking-wide text-slate-400">Department</dt><dd className="font-medium">{jdDepartment(viewing)}</dd></div>
               <div><dt className="text-xs uppercase tracking-wide text-slate-400">Functional Role</dt><dd className="font-medium">{jdRole(viewing)}</dd></div>
               <div><dt className="text-xs uppercase tracking-wide text-slate-400">JD Version</dt><dd className="font-medium">v{viewing.version}</dd></div>
-              <div><dt className="text-xs uppercase tracking-wide text-slate-400">Acknowledged</dt><dd className="font-medium">{viewing.acknowledgedAt ? `Yes · ${formatDate(viewing.acknowledgedAt)}` : 'Pending'}</dd></div>
+              <div><dt className="text-xs uppercase tracking-wide text-slate-400">Acknowledged on / by</dt><dd className="font-medium">{viewing.acknowledgedAt ? `${formatDate(viewing.acknowledgedAt)} · ${jdEmployeeName(viewing)}` : 'Not acknowledged'}</dd></div>
             </dl>
+            {viewing.acknowledgementComment && <p className="border-x border-slate-200 px-4 pb-3">Employee comment: {viewing.acknowledgementComment}</p>}
             <div className="rounded-b-md border border-slate-200 px-4 py-4">
               <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">Job Description Details</div>
               <div className="prose-sm text-slate-700" dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(viewing.content ?? '') }} />
@@ -564,18 +586,22 @@ export default function JDPage() {
         open={!!viewingTemplate}
         onClose={() => setViewingTemplate(null)}
         className="max-w-2xl"
-        title="JD Template"
-        footer={<Button onClick={() => setViewingTemplate(null)}>Close</Button>}
+        title="JD Template — Unassigned"
+        footer={<>
+          {canPrint && viewingTemplate && <Button variant="outline" onClick={() => void printDocument('jd-template', templateParams(viewingTemplate))}>View / Print</Button>}
+          {canExport && viewingTemplate && <Button variant="outline" onClick={() => void downloadDocumentPdf('jd-template-export', templateParams(viewingTemplate))}>Export PDF</Button>}
+          <Button onClick={() => setViewingTemplate(null)}>Close</Button>
+        </>}
       >
         {viewingTemplate && (
           <div className="text-sm">
             <div className="rounded-t-md border border-slate-200 bg-slate-50 px-4 py-3">
               <div className="text-base font-semibold uppercase tracking-wide text-slate-800">JD Template</div>
-              <div className="text-xs text-slate-500">{viewingTemplate.title}</div>
+              <div className="text-xs text-slate-500">{viewingTemplate.title} · v{viewingTemplate.version ?? 1}</div>
             </div>
             <dl className="grid grid-cols-2 gap-x-6 gap-y-3 border-x border-slate-200 px-4 py-4 text-slate-700">
-              <div><dt className="text-xs uppercase tracking-wide text-slate-400">Functional Role</dt><dd className="font-medium">{viewingTemplate.functionalRoleId ? frName.get(viewingTemplate.functionalRoleId) ?? '—' : '—'}</dd></div>
-              <div><dt className="text-xs uppercase tracking-wide text-slate-400">Department</dt><dd className="font-medium">{viewingTemplate.departmentId ? deptName.get(viewingTemplate.departmentId) ?? '—' : 'Any'}</dd></div>
+              <div><dt className="text-xs uppercase tracking-wide text-slate-400">Functional Role</dt><dd className="font-medium">{viewingTemplate.functionalRoleName ?? (viewingTemplate.functionalRoleId ? frName.get(viewingTemplate.functionalRoleId) ?? '—' : '—')}</dd></div>
+              <div><dt className="text-xs uppercase tracking-wide text-slate-400">Department</dt><dd className="font-medium">{viewingTemplate.departmentName ?? (viewingTemplate.departmentId ? deptName.get(viewingTemplate.departmentId) ?? '—' : 'Any')}</dd></div>
             </dl>
             <div className="rounded-b-md border border-slate-200 px-4 py-4">
               <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">Template Content</div>
@@ -585,30 +611,26 @@ export default function JDPage() {
         )}
       </Dialog>
 
-      {/* Approve / Reject / Deactivate e-signature */}
+      <Dialog open={!!templateHistoryId} onClose={() => setTemplateHistoryId(null)} title="JD Template — Version History" footer={<Button onClick={() => setTemplateHistoryId(null)}>Close</Button>}>
+        {historyLoading ? <Spinner /> : historyError ? <p role="alert">Unable to load template history. <Button onClick={() => void reloadHistory()}>Retry</Button></p> : (templateHistory ?? []).map((template) => <div key={template.version} className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded border p-3 text-sm">
+          <span>{template.title} · v{template.version ?? 1}{template.updatedAt ? ` · ${formatDateTime(template.updatedAt)}` : ''}</span>
+          <div className="flex gap-2">
+            <Button variant="outline" size="sm" onClick={() => { setTemplateHistoryId(null); setViewingTemplate(template); }}>View</Button>
+            {canPrint && <Button variant="outline" size="sm" onClick={() => void printDocument('jd-template', templateParams(template))}>Print</Button>}
+            {canExport && <Button variant="outline" size="sm" onClick={() => void downloadDocumentPdf('jd-template-export', templateParams(template))}>Export PDF</Button>}
+          </div>
+        </div>)}
+      </Dialog>
+
+      {/* Withdraw an assigned JD with a reason and signature. */}
       <ESignatureModal
         open={!!signTarget}
+        requireReason
         onClose={() => setSignTarget(null)}
-        defaultMeaning={signTarget?.action === 'REJECT' ? 'Rejected' : 'Approved'}
-        title={
-          signTarget?.action === 'REJECT'
-            ? 'Sign — Reject JD'
-            : signTarget?.action === 'OBSOLETE'
-            ? 'Sign — Deactivate JD'
-            : signTarget?.action === 'REACTIVATE'
-            ? 'Sign — Activate JD'
-            : 'Sign — Approve JD'
-        }
+        defaultMeaning="Approved"
+        title="Sign — Withdraw JD"
         onConfirm={async (sig) => {
-          const reason =
-            signTarget!.action === 'APPROVE'
-              ? 'Job description approved'
-              : signTarget!.action === 'REJECT'
-              ? 'Job description rejected'
-              : signTarget!.action === 'REACTIVATE'
-              ? 'Job description reactivated'
-              : 'Job description deactivated';
-          await signMut.mutateAsync({ sig, reason });
+          await signMut.mutateAsync({ sig, reason: sig.reason?.trim() || 'Job description withdrawn' });
         }}
       />
 
@@ -625,7 +647,7 @@ export default function JDPage() {
             </div>
             <div className="space-y-4 px-5 py-4">
               <div className="flex items-center gap-2 text-sm">
-                <Badge tone={drawer.status}>{drawer.status.replace(/_/g, ' ')}</Badge>
+                {workflowBadge(drawer)}
                 <span className="text-slate-500">v{drawer.version}</span>
               </div>
               <div className="prose-sm text-sm text-slate-700" dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(drawer.content ?? '') }} />

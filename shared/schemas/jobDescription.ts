@@ -20,7 +20,24 @@ export const updateJDSchema = z.object({
 });
 export type UpdateJDInput = z.infer<typeof updateJDSchema>;
 
-/** Move a JD through its lifecycle. APPROVED / OBSOLETE / REACTIVATE require an e-signature. */
+export const JD_WORKFLOW_LABELS = {
+  AWAITING_ACKNOWLEDGEMENT: 'Awaiting acknowledgement', ACKNOWLEDGED: 'Acknowledged',
+  RETURNED: 'Returned for correction', SUPERSEDED: 'Superseded', WITHDRAWN: 'Withdrawn',
+  DRAFT: 'Draft', UNDER_REVIEW: 'Awaiting approval',
+} as const;
+export type JdWorkflowStatus = keyof typeof JD_WORKFLOW_LABELS;
+export function jdWorkflowStatus(jd: { status: string; acknowledgedAt?: unknown; superseded?: boolean }): JdWorkflowStatus {
+  if (jd.superseded) return 'SUPERSEDED';
+  if (jd.status === 'OBSOLETE') return 'WITHDRAWN';
+  if (jd.status === 'REJECTED') return 'RETURNED';
+  if (jd.status === 'DRAFT') return 'DRAFT';
+  if (jd.status === 'UNDER_REVIEW') return 'UNDER_REVIEW';
+  return jd.acknowledgedAt ? 'ACKNOWLEDGED' : 'AWAITING_ACKNOWLEDGEMENT';
+}
+export const jdWorkflowFilterSchema = z.enum(['current', 'awaiting', 'acknowledged', 'returned', 'history', 'all', 'active', 'inactive']);
+export type JdWorkflowFilter = z.infer<typeof jdWorkflowFilterSchema>;
+
+/** Legacy action names remain parseable for a helpful rejection; only withdrawal is supported here. */
 export const jdTransitionSchema = z.object({
   action: z.enum(['SUBMIT_FOR_REVIEW', 'APPROVE', 'REJECT', 'OBSOLETE', 'REACTIVATE']),
   remarks: z.string().optional(),
@@ -36,6 +53,12 @@ export const jdTemplateSchema = z.object({
   content: nonEmptyString,
 });
 export type JDTemplateInput = z.infer<typeof jdTemplateSchema>;
+export const updateJDTemplateSchema = jdTemplateSchema.extend({
+  saveMode: z.enum(['TEMPLATE_ONLY', 'ISSUE_REVISIONS']).default('TEMPLATE_ONLY'),
+  expectedVersion: z.number().int().positive().optional(),
+  reasonForChange,
+});
+export type UpdateJDTemplateInput = z.infer<typeof updateJDTemplateSchema>;
 
 /** CR-50 / D-JD1: assign a Functional Role to a user → auto-assigns the JD template. */
 export const assignFunctionalRoleSchema = z.object({
