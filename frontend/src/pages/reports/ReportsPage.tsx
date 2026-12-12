@@ -119,6 +119,9 @@ export default function ReportsPage() {
   const columns: Column<Record<string, unknown>>[] = (result?.columns ?? []).map((c) => ({
     key: c.key,
     header: c.header,
+    // The whole report is on screen, so any column can be sorted in the browser.
+    sortKey: c.key,
+    sortValue: (row) => row[c.key] as string | number | boolean | null | undefined,
     render: (row) => String(row[c.key] ?? '—'),
   }));
 

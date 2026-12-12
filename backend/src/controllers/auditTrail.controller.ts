@@ -7,7 +7,7 @@ import { renderPdfFromHtml } from '../utils/pdfGenerator';
 import { buildHeaderTemplate, buildFooterTemplate, escapeHtml } from '../utils/reportHeader';
 import { getOrgInfo } from '../services/systemConfig.service';
 import { formatDateTime, formatDateTimeSeconds, toEndBound, formatStamp } from '../utils/dateUtils';
-import { exportFilename } from '@izlearn/shared';
+import { auditEntityLabel, exportFilename, formatAuditChangeDetails, formatAuditRecordLabel } from '@izlearn/shared';
 import { prisma } from '../config/prisma';
 import { logger } from '../config/logger';
 
@@ -44,101 +44,56 @@ const COLUMNS = [
   { header: 'IP Address', key: 'ipAddress' },
 ];
 
-const DIFF_IGNORE = new Set(['updatedAt', 'createdAt', 'passwordChangedAt', 'lastLoginAt', 'id']);
-const DIFF_REDACT = new Set(['passwordHash', 'signaturePasswordHash', 'refreshToken', 'password', 'signaturePassword']);
-const HOUSEKEEPING_FIELDS = ['lastLoginAt', 'failedLoginAttempts', 'lockedUntil', 'passwordChangedAt'];
-
-// Kept in sync with frontend AuditTrailPage.tsx so the exported "Changes" column
-// reads exactly like the on-screen one.
-const FIELD_LABELS: Record<string, string> = {
-  activeRoleName: 'Active Role', fullName: 'Full Name', email: 'Email', isActive: 'Active', isDeleted: 'Deleted', status: 'Status',
-  roleName: 'Role Name', description: 'Description', permissions: 'Permissions', title: 'Title',
-  topicNumber: 'Course Number', sopNumber: 'SOP Number', passingScorePercent: 'Passing Score (%)',
-  maxAttempts: 'Max Attempts', durationMinutes: 'Duration (min)', assessmentTimeMinutes: 'Assessment Time (min)',
-  requiresAssessment: 'Requires Assessment', dueDate: 'Due Date', refresherDueDate: 'Refresher Due',
-  effectiveDate: 'Effective Date', reviewDate: 'Review Date', supervisorId: 'Reporting Manager',
-  departmentId: 'Department', locationId: 'Location', userType: 'User Type',
-};
 const USER_ID_FIELDS = new Set([
   'approvedBy', 'createdBy', 'updatedBy', 'assignedBy', 'decidedBy', 'changedBy', 'identifiedBy',
   'supervisorId', 'releasedBy', 'userId', 'createdUserId', 'evaluatorId', 'trainerId', 'markedBy', 'archivedBy',
 ]);
-const ACTION_DESCRIPTION: Record<string, string> = {
-  LOGIN: 'Signed in', LOGOUT: 'Signed out', LOGIN_FAILED: 'Sign-in failed',
-  SESSION_UNLOCKED: 'Session unlocked', ROLE_SWITCH: 'Active role switched',
-  SESSION_LOCKED: 'Session locked (inactivity)', SESSION_TERMINATED: 'Session terminated',
-  FILE_DOWNLOAD: 'File downloaded', FILE_UPLOAD: 'File uploaded', PRINT: 'Printed', EXPORT: 'Exported',
-  ESIGN: 'Electronic signature applied', ACKNOWLEDGE: 'Acknowledged', ACCESS_DENIED: 'Access denied',
-  RATE_LIMITED: 'Rate limited', BACKUP_TRIGGERED: 'Backup triggered', CERTIFICATE_GENERATED: 'Certificate generated',
-  PERMISSION_CHANGE: 'Permissions changed', CONFIG_CHANGE: 'Configuration changed',
-  AUTO_DEACTIVATED_AD_SYNC: 'Auto-deactivated (AD sync)', ASSESSMENT_SUBMITTED: 'Assessment submitted',
-};
-const ISO_DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
-
-function fieldLabel(k: string): string {
-  return FIELD_LABELS[k] ?? k.replace(/([A-Z])/g, ' $1').replace(/^./, (c) => c.toUpperCase()).replace(/\sId$/, '');
-}
-
 /** Name lookup maps so id-valued fields render as names, not raw UUIDs (item 5). */
 export interface NameMaps {
   user: Map<string, string>;
   dept: Map<string, string>;
   loc: Map<string, string>;
+  role: Map<string, string>;
+  topic: Map<string, string>;
+  functionalRole: Map<string, string>;
   timezone?: string;
-}
-
-function fmtVal(v: unknown, key: string | undefined, maps: NameMaps): string {
-  if (v === null || v === undefined) return '∅';
-  if (key && typeof v === 'string') {
-    if (USER_ID_FIELDS.has(key) && maps.user.get(v)) return maps.user.get(v)!;
-    if (key === 'departmentId' && maps.dept.get(v)) return maps.dept.get(v)!;
-    if (key === 'locationId' && maps.loc.get(v)) return maps.loc.get(v)!;
-  }
-  if (typeof v === 'boolean') return v ? 'Yes' : 'No';
-  if (typeof v === 'string' && ISO_DATE.test(v)) return formatDateTime(v, maps.timezone);
-  const s = typeof v === 'object' ? JSON.stringify(v) : String(v);
-  return s.length > 80 ? `${s.slice(0, 77)}…` : s;
 }
 
 /** CR-9 / item 6: a human-readable change summary for the export "Changes" column,
  *  matching the on-screen table (before→after diff, event payload, or action label). */
-function buildChangeSummary(action: string, oldVal: unknown, newVal: unknown, maps: NameMaps): string {
-  if (action === 'CREATE') return 'Record created';
-  if (action === 'SOFT_DELETE') return 'Record removed (soft-delete)';
-  if (oldVal && newVal && typeof oldVal === 'object' && typeof newVal === 'object') {
-    const o = oldVal as Record<string, unknown>;
-    const n = newVal as Record<string, unknown>;
-    const keys = new Set([...Object.keys(o), ...Object.keys(n)]);
-    const changes: string[] = [];
-    for (const k of keys) {
-      if (DIFF_IGNORE.has(k) || DIFF_REDACT.has(k)) continue;
-      if (JSON.stringify(o[k]) !== JSON.stringify(n[k])) changes.push(`${fieldLabel(k)}: ${fmtVal(o[k], k, maps)} → ${fmtVal(n[k], k, maps)}`);
-    }
-    if (changes.length) return changes.slice(0, 12).join('; ') + (changes.length > 12 ? ` (+${changes.length - 12} more)` : '');
-    const housekeeping = HOUSEKEEPING_FIELDS.some((k) => JSON.stringify(o[k]) !== JSON.stringify(n[k]));
-    return housekeeping ? 'Sign-in / account activity (no data fields changed)' : 'No data fields changed';
-  }
-  // Event payload (newValue only) — e.g. ESIGN, FILE_DOWNLOAD, CERTIFICATE_GENERATED.
-  if (newVal && typeof newVal === 'object' && !Array.isArray(newVal)) {
-    const parts = Object.entries(newVal as Record<string, unknown>)
-      .filter(([k]) => !DIFF_IGNORE.has(k) && !DIFF_REDACT.has(k))
-      .map(([k, v]) => `${fieldLabel(k)}: ${fmtVal(v, k, maps)}`);
-    if (parts.length) return parts.slice(0, 12).join('; ');
-  }
-  return ACTION_DESCRIPTION[action] ?? '';
+function buildChangeSummary(row: { action: string; entityType: string; oldValue: unknown; newValue: unknown }, maps: NameMaps): string {
+  return formatAuditChangeDetails(row, {
+    maxChanges: 12,
+    formatDate: (value) => formatDateTime(value, maps.timezone),
+    resolveId: (key, id) => {
+      if (USER_ID_FIELDS.has(key) || ['actorId', 'triggeredBy', 'byUserId', 'notRequiredBy'].includes(key)) return maps.user.get(id);
+      if (key === 'departmentId') return maps.dept.get(id);
+      if (key === 'locationId') return maps.loc.get(id);
+      if (key === 'roleId' || key === 'roleIds') return maps.role.get(id);
+      if (key === 'topicId' || key === 'topicIds') return maps.topic.get(id);
+      if (key === 'designationId' || key === 'designationIds' || key === 'functionalRoleId') return maps.functionalRole.get(id);
+      return undefined;
+    },
+  });
 }
 
 /** Load the id→name maps used to humanise change-detail values. */
 async function loadNameMaps(timezone?: string): Promise<NameMaps> {
-  const [users, depts, locs] = await Promise.all([
+  const [users, depts, locs, roles, topics, functionalRoles] = await Promise.all([
     prisma.user.findMany({ select: { id: true, fullName: true, employeeId: true } }),
     prisma.department.findMany({ select: { id: true, name: true } }),
     prisma.location.findMany({ select: { id: true, name: true } }),
+    prisma.role.findMany({ select: { id: true, roleName: true } }),
+    prisma.trainingTopic.findMany({ select: { id: true, title: true, topicNumber: true, topicCode: true } }),
+    prisma.designationMaster.findMany({ select: { id: true, displayName: true } }),
   ]);
   return {
     user: new Map(users.map((u) => [u.id, `${u.fullName} (${u.employeeId})`])),
     dept: new Map(depts.map((d) => [d.id, d.name])),
     loc: new Map(locs.map((l) => [l.id, l.name])),
+    role: new Map(roles.map((r) => [r.id, r.roleName])),
+    topic: new Map(topics.map((t) => [t.id, [t.topicNumber || t.topicCode, t.title].filter(Boolean).join(' – ')])),
+    functionalRole: new Map(functionalRoles.map((r) => [r.id, r.displayName])),
     timezone,
   };
 }
@@ -162,9 +117,9 @@ export const exportAudit = asyncHandler(async (req: Request, res: Response) => {
     userUsername: d.userUsername || d.userFullName,
     activeRoleName: d.activeRoleName || 'Role context unavailable',
     action: d.action,
-    entityType: d.entityType,
-    record: (d as { entityLabel?: string | null }).entityLabel ?? (d.entityId ?? ''),
-    changes: buildChangeSummary(d.action, d.oldValue, d.newValue, maps),
+    entityType: auditEntityLabel(d.entityType),
+    record: formatAuditRecordLabel(d.entityType, d.entityId, d.entityLabel),
+    changes: buildChangeSummary(d, maps),
     reasonForChange: d.reasonForChange ?? '',
     ipAddress: d.ipAddress ?? '',
   });

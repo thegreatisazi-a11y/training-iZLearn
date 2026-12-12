@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../config/prisma';
+import { listOrderBy } from '../utils/listSort';
 import { AppError } from '../utils/response';
 import type { CreateQuestionInput, UpdateQuestionInput, PaginationQuery } from '@izlearn/shared';
 
@@ -90,7 +91,7 @@ export async function listQuestions(q: PaginationQuery & { topicId?: string }) {
       where,
       skip: (q.page - 1) * q.pageSize,
       take: q.pageSize,
-      orderBy: { [q.sortBy || 'createdAt']: q.sortDir },
+      orderBy: listOrderBy(q, ['questionText', 'questionType', 'isMandatory', 'createdAt'], 'createdAt', 'desc'),
     }),
     prisma.question.count({ where }),
   ]);

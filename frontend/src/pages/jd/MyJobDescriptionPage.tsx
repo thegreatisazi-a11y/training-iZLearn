@@ -183,17 +183,18 @@ export default function MyJobDescriptionPage() {
       {
         key: 'title',
         header: 'Job Description Name',
+        sortKey: 'title',
         render: (j) => (
           <button className="text-left font-medium text-primary hover:underline" onClick={() => setSelectedId(j.id)}>
             {j.title}
           </button>
         ),
       },
-      { key: 'assignedByName', header: 'Assigned by', render: (j) => j.assignedByName ?? '—' },
-      { key: 'version', header: 'Version', render: (j) => <span className="font-medium tabular-nums">v{j.version}</span> },
+      { key: 'assignedByName', header: 'Assigned by', sortKey: 'assignedByName', render: (j) => j.assignedByName ?? '—' },
+      { key: 'version', header: 'Version', sortKey: 'version', render: (j) => <span className="font-medium tabular-nums">v{j.version}</span> },
       // One clear status for the employee (see myJdState) — no more confusing pair of
       // "APPROVED / Pending" that reads as contradictory.
-      { key: 'status', header: 'Status', render: (j) => { const s = myJdState(j); return <Badge tone={s.tone}>{s.label}</Badge>; } },
+      { key: 'status', header: 'Status', sortKey: 'status', sortValue: (j) => myJdState(j).label, render: (j) => { const s = myJdState(j); return <Badge tone={s.tone}>{s.label}</Badge>; } },
       {
         key: 'actions',
         header: '',

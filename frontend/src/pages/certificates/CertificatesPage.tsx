@@ -63,14 +63,14 @@ interface Certificate {
 function columns(opts?: { showEmployee?: boolean; canPrint?: boolean }): Column<Certificate>[] {
   const cols: Column<Certificate>[] = [];
   if (opts?.showEmployee) {
-    cols.push({ key: 'employee', header: 'Employee', render: (r) => (r.userFullName ? `${r.userFullName}${r.employeeId ? ` (${r.employeeId})` : ''}` : '—') });
+    cols.push({ key: 'employee', header: 'Employee', sortKey: 'employee', sortValue: (r) => r.userFullName, render: (r) => (r.userFullName ? `${r.userFullName}${r.employeeId ? ` (${r.employeeId})` : ''}` : '—') });
   }
   cols.push(
-    { key: 'certificateNumber', header: 'Certificate No.' },
+    { key: 'certificateNumber', header: 'Certificate No.', sortKey: 'certificateNumber' },
     // BUG-04: show "number – title".
-    { key: 'topic', header: 'Course', render: (r) => (r.topicNumber ? `${r.topicNumber} – ${r.topicTitle ?? r.topicId}` : r.topicTitle ?? r.topicId) },
-    { key: 'issuedAt', header: 'Issued', render: (r) => formatDate(r.issuedAt) },
-    { key: 'certificateType', header: 'Type' },
+    { key: 'topic', header: 'Course', sortKey: 'topic', sortValue: (r) => r.topicNumber ?? r.topicTitle, render: (r) => (r.topicNumber ? `${r.topicNumber} – ${r.topicTitle ?? r.topicId}` : r.topicTitle ?? r.topicId) },
+    { key: 'issuedAt', header: 'Issued', sortKey: 'issuedAt', render: (r) => formatDate(r.issuedAt) },
+    { key: 'certificateType', header: 'Type', sortKey: 'certificateType' },
     {
       key: 'actions',
       header: '',

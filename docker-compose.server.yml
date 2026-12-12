@@ -84,6 +84,10 @@ services:
       # Files on a persistent local volume (recommended for a self-hosted server).
       STORAGE_DRIVER: ${STORAGE_DRIVER:-local}
       STORAGE_ROOT: /app/storage
+      # Stage uploads on the same volume as STORAGE_ROOT, so a finished upload is moved into
+      # place by a rename. Staged elsewhere (the container layer), a multi-GB training video
+      # would have to be copied in full, and would fill the container's own disk while uploading.
+      STORAGE_TMP: /app/storage/tmp
       BACKUP_DESTINATION: /app/backups
       BACKUP_STORAGE_DRIVER: ${BACKUP_STORAGE_DRIVER:-local}
       BACKUP_R2_BUCKET: ${BACKUP_R2_BUCKET:-}

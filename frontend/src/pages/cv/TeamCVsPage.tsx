@@ -2,7 +2,9 @@ import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Eye, Printer } from 'lucide-react';
 import { PageHeader } from '@/components/common/PageHeader';
-import { DataTable, type Column } from '@/components/common/DataTable';
+import { DataTable, type Column, type TableSort } from '@/components/common/DataTable';
+import { StatusCardFilter } from '@/components/common/StatusCardFilter';
+import { sortTableRows } from '@/lib/tableSort';
 import { Dialog } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -44,6 +46,14 @@ const CV_STATUS_TONE: Record<string, string> = { APPROVED: 'COMPLETED', REJECTED
 const cvStatusLabel = (s?: string | null) =>
   s === 'SUBMITTED' ? 'Submitted' : s ? s.charAt(0) + s.slice(1).toLowerCase() : '';
 
+/** One bucket per row; the status cards count and filter with it, so a card equals its rows. */
+type CvBucket = 'all' | 'none' | 'DRAFT' | 'SUBMITTED' | 'APPROVED' | 'REJECTED';
+const cvBucket = (r: TeamRow): Exclude<CvBucket, 'all'> => {
+  if (!r.hasCv) return 'none';
+  const s = r.cvStatus ?? 'DRAFT';
+  return s === 'SUBMITTED' || s === 'APPROVED' || s === 'REJECTED' ? s : 'DRAFT';
+};
+
 export default function TeamCVsPage() {
   const canPrint = useAuthStore((s) => s.hasPermission)('cv', 'print');
   const canExport = useAuthStore((s) => s.hasPermission)('cv', 'export');
@@ -54,7 +64,8 @@ export default function TeamCVsPage() {
   const [search, setSearch] = useState('');
   const [deptFilter, setDeptFilter] = useState('');
   const [frFilter, setFrFilter] = useState('');
-  const [cvFilter, setCvFilter] = useState('');
+  const [cvFilter, setCvFilter] = useState<CvBucket>('all');
+  const [tableSort, setTableSort] = useState<TableSort | null>(null);
 
   // Load a large page so filtering operates over the full team, not just one page.
   const params = { page: 1, pageSize: 1000 };
@@ -69,20 +80,33 @@ export default function TeamCVsPage() {
     () => Array.from(new Set(allRows.map((r) => r.functionalRole).filter(Boolean) as string[])).sort(),
     [allRows],
   );
-  const filteredRows = useMemo(() => {
+  // Search / department / functional role narrow the team first; the cards then count and
+  // filter within that, so their numbers follow the other filters.
+  const scopedRows = useMemo(() => {
     const q = search.trim().toLowerCase();
     return allRows.filter((r) => {
       // Search across all visible text columns (name, employee id, functional role, department).
       if (q && !`${r.fullName} ${r.employeeId} ${r.functionalRole ?? ''} ${r.departmentName ?? ''}`.toLowerCase().includes(q)) return false;
       if (deptFilter && r.departmentName !== deptFilter) return false;
       if (frFilter && r.functionalRole !== frFilter) return false;
-      if (cvFilter === 'yes' && !r.hasCv) return false;
-      if (cvFilter === 'no' && r.hasCv) return false;
       return true;
     });
-  }, [allRows, search, deptFilter, frFilter, cvFilter]);
+  }, [allRows, search, deptFilter, frFilter]);
+  const cvCounts = useMemo(() => {
+    const c = { all: scopedRows.length, none: 0, DRAFT: 0, SUBMITTED: 0, APPROVED: 0, REJECTED: 0 };
+    for (const r of scopedRows) c[cvBucket(r)] += 1;
+    return c;
+  }, [scopedRows]);
+  const filteredRows = useMemo(
+    () => (cvFilter === 'all' ? scopedRows : scopedRows.filter((r) => cvBucket(r) === cvFilter)),
+    [scopedRows, cvFilter],
+  );
+  // The whole team is loaded and paged here, so sort the full list before taking a page.
+  const sortedRows = useMemo(() => sortTableRows(filteredRows, tableSort, (r, key) =>
+    key === 'cv' ? ['none', 'DRAFT', 'SUBMITTED', 'REJECTED', 'APPROVED'].indexOf(cvBucket(r)) : (r as unknown as Record<string, string | null | undefined>)[key]),
+  [filteredRows, tableSort]);
   const pageSize = 50;
-  const pagedRows = filteredRows.slice((page - 1) * pageSize, page * pageSize);
+  const pagedRows = sortedRows.slice((page - 1) * pageSize, page * pageSize);
   const { data: cvData, isLoading: cvLoading } = useQuery({
     queryKey: ['team-cv', viewUserId],
     queryFn: () => svc.cv.user(viewUserId as string) as unknown as Promise<{ header: CvHeader; cv: CvData | null }>,
@@ -90,13 +114,14 @@ export default function TeamCVsPage() {
   });
 
   const columns: Column<TeamRow>[] = [
-    { key: 'fullName', header: 'Name' },
-    { key: 'employeeId', header: 'Employee Code' },
-    { key: 'functionalRole', header: 'Functional Role', render: (r) => r.functionalRole ?? '—' },
-    { key: 'departmentName', header: 'Department', render: (r) => r.departmentName ?? '—' },
+    { key: 'fullName', header: 'Name', sortKey: 'fullName' },
+    { key: 'employeeId', header: 'Employee Code', sortKey: 'employeeId' },
+    { key: 'functionalRole', header: 'Functional Role', sortKey: 'functionalRole', render: (r) => r.functionalRole ?? '—' },
+    { key: 'departmentName', header: 'Department', sortKey: 'departmentName', render: (r) => r.departmentName ?? '—' },
     {
       key: 'hasCv',
       header: 'CV',
+      sortKey: 'cv',
       render: (r) =>
         !r.hasCv ? (
           <Badge tone="PENDING">Not created</Badge>
@@ -143,17 +168,24 @@ export default function TeamCVsPage() {
           className="w-48"
           options={[{ value: '', label: 'All functional roles' }, ...frOpts.map((f) => ({ value: f, label: f }))]}
         />
-        <Select
-          value={cvFilter}
-          onChange={(e) => { setCvFilter(e.target.value); setPage(1); }}
-          className="w-36"
-          options={[{ value: '', label: 'CV: any' }, { value: 'yes', label: 'CV on file' }, { value: 'no', label: 'No CV' }]}
-        />
-        {(search || deptFilter || frFilter || cvFilter) && (
-          <Button variant="ghost" size="sm" onClick={() => { setSearch(''); setDeptFilter(''); setFrFilter(''); setCvFilter(''); setPage(1); }}>Clear</Button>
+        {(search || deptFilter || frFilter || cvFilter !== 'all') && (
+          <Button variant="ghost" size="sm" onClick={() => { setSearch(''); setDeptFilter(''); setFrFilter(''); setCvFilter('all'); setPage(1); }}>Clear</Button>
         )}
         <span className="ml-auto text-xs text-slate-500">{filteredRows.length} of {allRows.length}</span>
       </div>
+      <StatusCardFilter
+        label="Filter by CV status"
+        value={cvFilter}
+        onChange={(key) => { setCvFilter(key); setPage(1); }}
+        cards={[
+          { key: 'all', label: 'Team members', count: cvCounts.all, tone: 'text-slate-800', ariaLabel: 'Show all team members' },
+          { key: 'none', label: 'No CV', count: cvCounts.none, tone: 'text-amber-600' },
+          { key: 'DRAFT', label: 'Draft', count: cvCounts.DRAFT, tone: 'text-slate-600' },
+          { key: 'SUBMITTED', label: 'Awaiting review', count: cvCounts.SUBMITTED, tone: 'text-blue-600' },
+          { key: 'APPROVED', label: 'Approved', count: cvCounts.APPROVED, tone: 'text-green-600' },
+          { key: 'REJECTED', label: 'Rejected', count: cvCounts.REJECTED, tone: 'text-red-600' },
+        ]}
+      />
       <DataTable
         columns={columns}
         rows={pagedRows}
@@ -162,7 +194,9 @@ export default function TeamCVsPage() {
         pageSize={pageSize}
         total={filteredRows.length}
         onPageChange={setPage}
-        emptyText="No team members found."
+        sort={tableSort}
+        onSortChange={(next) => { setTableSort(next); setPage(1); }}
+        emptyText={cvFilter === 'all' ? 'No team members found.' : 'No team members match this CV status.'}
       />
 
       <Dialog

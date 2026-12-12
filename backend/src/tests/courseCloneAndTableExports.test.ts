@@ -99,6 +99,21 @@ describe('table exports (GET /api/table-export/:type and the print registry)', (
     expect(jest.mocked(listMaterials).mock.calls[0][0]).toMatchObject({ onlyCurrent: false });
   });
 
+  it('print and export use the screen\'s status filter and the same Status labels', async () => {
+    const row = (name: string, flags: object) => ({ originalFileName: name, fileType: 'pdf', version: 1, createdAt: new Date('2026-12-01T00:00:00Z'), isCurrentVersion: false, isObsolete: false, isStaged: false, ...flags });
+    jest.mocked(listMaterials).mockResolvedValueOnce({ data: [
+      row('live.pdf', { isCurrentVersion: true }), row('staged.pdf', { isStaged: true }), row('old.pdf', { isObsolete: true }),
+    ] } as never);
+    const table = await buildPermissionTable('materials', user({ materialManagement: { view: true, edit: true, export: true } }), { status: 'active' });
+    expect(jest.mocked(listMaterials).mock.calls[0][0]).toMatchObject({ status: 'active' });
+    expect(table.rows.map((r) => r.status)).toEqual(['Live', 'Awaiting publish', 'Archived']);
+  });
+
+  it('an unknown status filter is ignored rather than passed to the query', async () => {
+    await buildPermissionTable('materials', user({ materialManagement: { view: true, edit: true, export: true } }), { status: 'bogus' });
+    expect(jest.mocked(listMaterials).mock.calls[0][0].status).toBeUndefined();
+  });
+
   it('version history management view follows exact course toggles, not the legacy write flag', async () => {
     await buildPermissionTable('version-history', user({ courseManagement: { write: true } }), { topicId: 't1' });
     expect(jest.mocked(getTopic)).toHaveBeenLastCalledWith('t1', false);

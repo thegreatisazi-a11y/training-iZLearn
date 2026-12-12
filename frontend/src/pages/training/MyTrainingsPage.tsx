@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { GraduationCap } from 'lucide-react';
 import { PageHeader } from '@/components/common/PageHeader';
-import { DataTable, type Column } from '@/components/common/DataTable';
+import { DataTable, type Column, type TableSort } from '@/components/common/DataTable';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent } from '@/components/ui/card';
@@ -12,6 +12,9 @@ import { svc } from '@/services';
 import { formatDate } from '@/lib/format';
 import { toast } from '@/store/uiStore';
 import { apiError } from '@/lib/axios';
+import { sortTableRows } from '@/lib/tableSort';
+import { StatusCardFilter } from '@/components/common/StatusCardFilter';
+import { trainingBucket, type TrainingBucket } from '@/pages/team/teamTrainingFilter';
 
 interface RetakeRequest {
   id: string;
@@ -52,13 +55,17 @@ const STATUS_TONE: Record<string, string> = {
   WAIVED: 'WAIVED',
 };
 
+/** The shared training bucket (completed / pending / overdue / blocked / not required). */
+const bucketOf = (t: MyTraining) => trainingBucket({ status: t.status, isPassed: !!t.result?.isPassed, isBlocked: t.status === 'BLOCKED' });
+
 export default function MyTrainingsPage() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const [searchParams] = useSearchParams();
   // Allow the dashboard tiles to deep-link into a pre-filtered view (?filter=pending, etc.).
-  const initialFilter = (['pending', 'completed', 'overdue', 'blocked'] as const).find((f) => f === searchParams.get('filter')) ?? 'all';
-  const [filter, setFilter] = useState<'all' | 'pending' | 'completed' | 'overdue' | 'blocked'>(initialFilter);
+  const initialFilter = (['pending', 'completed', 'overdue', 'blocked', 'notRequired'] as const).find((f) => f === searchParams.get('filter')) ?? 'all';
+  const [filter, setFilter] = useState<TrainingBucket>(initialFilter);
+  const [tableSort, setTableSort] = useState<TableSort | null>(null);
   const [retakeFor, setRetakeFor] = useState<MyTraining | null>(null);
   const [justification, setJustification] = useState('');
 
@@ -97,40 +104,46 @@ export default function MyTrainingsPage() {
 
   const rows = useMemo(() => {
     const all = (data ?? []).filter((t) => t.topic); // only show trainings whose course still exists
-    if (filter === 'pending') return all.filter((t) => ['PENDING', 'IN_PROGRESS'].includes(t.status));
-    if (filter === 'completed') return all.filter((t) => t.status === 'COMPLETED' || t.result?.isPassed);
-    if (filter === 'overdue') return all.filter((t) => t.status === 'OVERDUE');
-    if (filter === 'blocked') return all.filter((t) => t.status === 'BLOCKED');
-    return all;
+    return filter === 'all' ? all : all.filter((t) => bucketOf(t) === filter);
   }, [data, filter]);
+  const sortedRows = useMemo(() => sortTableRows(rows, tableSort, (row, key) => {
+    switch (key) {
+      case 'topicNumber': return row.topic?.topicNumber || row.topic?.topicCode;
+      case 'title': return row.topic?.title;
+      case 'trainingType': return row.topic?.trainingType;
+      case 'durationMinutes': return row.topic?.durationMinutes;
+      case 'version': return row.topicVersion ?? row.topic?.currentVersion;
+      case 'status': return row.status;
+      case 'dueDate': return row.dueDate;
+      default: return null;
+    }
+  }), [rows, tableSort]);
 
   const counts = useMemo(() => {
-    const all = data ?? [];
-    return {
-      total: all.length,
-      pending: all.filter((t) => ['PENDING', 'IN_PROGRESS'].includes(t.status)).length,
-      completed: all.filter((t) => t.status === 'COMPLETED' || t.result?.isPassed).length,
-      overdue: all.filter((t) => t.status === 'OVERDUE').length,
-      blocked: all.filter((t) => t.status === 'BLOCKED').length,
-    };
+    // Same buckets as a supervisor's view of this learner (TeamMemberPage), so both agree.
+    const all = (data ?? []).filter((t) => t.topic);
+    const c = { total: all.length, completed: 0, pending: 0, overdue: 0, blocked: 0, notRequired: 0 };
+    for (const t of all) c[bucketOf(t)] += 1;
+    return c;
   }, [data]);
 
   const columns: Column<MyTraining>[] = [
-    { key: 'num', header: 'Course No.', render: (r) => <span className="font-mono text-xs">{r.topic?.topicNumber || r.topic?.topicCode}</span> },
-    { key: 'title', header: 'Training', render: (r) => <span className="font-medium text-slate-800">{r.topic?.title}</span> },
+    { key: 'num', header: 'Course No.', sortKey: 'topicNumber', render: (r) => <span className="font-mono text-xs">{r.topic?.topicNumber || r.topic?.topicCode}</span> },
+    { key: 'title', header: 'Training', sortKey: 'title', render: (r) => <span className="font-medium text-slate-800">{r.topic?.title}</span> },
     {
       key: 'type',
       header: 'Type',
+      sortKey: 'trainingType',
       // Show every training type the course carries, not just the primary one.
       render: (r) => {
         const codes = r.topic?.trainingTypes?.length ? r.topic.trainingTypes : [r.topic?.trainingType];
         return codes.filter(Boolean).map((c) => (c as string).replace(/_/g, ' ')).join(', ') || '—';
       },
     },
-    { key: 'duration', header: 'Duration', render: (r) => (r.topic?.durationMinutes ? `${r.topic.durationMinutes} min` : '—') },
-    { key: 'version', header: 'Version', render: (r) => `v${r.topicVersion ?? r.topic?.currentVersion ?? '—'}` },
-    { key: 'status', header: 'Status', render: (r) => <Badge tone={STATUS_TONE[r.status] ?? 'default'}>{r.status.replace(/_/g, ' ')}</Badge> },
-    { key: 'due', header: 'Due', render: (r) => formatDate(r.dueDate) },
+    { key: 'duration', header: 'Duration', sortKey: 'durationMinutes', render: (r) => (r.topic?.durationMinutes ? `${r.topic.durationMinutes} min` : '—') },
+    { key: 'version', header: 'Version', sortKey: 'version', render: (r) => `v${r.topicVersion ?? r.topic?.currentVersion ?? '—'}` },
+    { key: 'status', header: 'Status', sortKey: 'status', render: (r) => <Badge tone={STATUS_TONE[r.status] ?? 'default'}>{r.status.replace(/_/g, ' ')}</Badge> },
+    { key: 'due', header: 'Due', sortKey: 'dueDate', render: (r) => formatDate(r.dueDate) },
     {
       key: 'actions',
       header: '',
@@ -170,15 +183,6 @@ export default function MyTrainingsPage() {
     },
   ];
 
-  const Tab = ({ k, label, n }: { k: typeof filter; label: string; n: number }) => (
-    <button
-      onClick={() => setFilter(k)}
-      className={`rounded-md px-3 py-1.5 text-sm ${filter === k ? 'bg-primary text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
-    >
-      {label} <span className="ml-1 opacity-70">{n}</span>
-    </button>
-  );
-
   return (
     <div>
       <PageHeader title="My Trainings" description="Your assigned trainings, due dates, status and completion." />
@@ -190,24 +194,27 @@ export default function MyTrainingsPage() {
         </div>
       )}
 
-      <div className="mb-4 grid grid-cols-2 gap-4 md:grid-cols-4">
-        <Card><CardContent><div className="text-2xl font-semibold text-slate-800">{counts.total}</div><div className="text-xs text-slate-500">Total</div></CardContent></Card>
-        <Card><CardContent><div className="text-2xl font-semibold text-amber-600">{counts.pending}</div><div className="text-xs text-slate-500">Pending</div></CardContent></Card>
-        <Card><CardContent><div className="text-2xl font-semibold text-green-600">{counts.completed}</div><div className="text-xs text-slate-500">Completed</div></CardContent></Card>
-        <Card><CardContent><div className="text-2xl font-semibold text-red-600">{counts.overdue}</div><div className="text-xs text-slate-500">Overdue</div></CardContent></Card>
-      </div>
-
-      <div className="mb-3 flex flex-wrap gap-2">
-        <Tab k="all" label="All" n={counts.total} />
-        <Tab k="pending" label="Pending" n={counts.pending} />
-        <Tab k="completed" label="Completed" n={counts.completed} />
-        <Tab k="overdue" label="Overdue" n={counts.overdue} />
-        <Tab k="blocked" label="Blocked" n={counts.blocked} />
-      </div>
+      <StatusCardFilter
+        label="Filter assigned trainings"
+        itemNoun="trainings"
+        value={filter}
+        onChange={setFilter}
+        cards={[
+          { key: 'all', label: 'Assigned', count: counts.total, tone: 'text-slate-800' },
+          { key: 'completed', label: 'Completed', count: counts.completed, tone: 'text-green-600' },
+          { key: 'pending', label: 'In progress / pending', count: counts.pending, tone: 'text-amber-600' },
+          { key: 'overdue', label: 'Overdue', count: counts.overdue, tone: 'text-red-600' },
+          { key: 'blocked', label: 'Blocked', count: counts.blocked, tone: 'text-red-600' },
+          // Rare for a learner; shown only when they actually have such a training.
+          ...(counts.notRequired ? [{ key: 'notRequired' as const, label: 'Not required', count: counts.notRequired, tone: 'text-slate-600' }] : []),
+        ]}
+      />
 
       <DataTable
         columns={columns}
-        rows={rows}
+        rows={sortedRows}
+        sort={tableSort}
+        onSortChange={setTableSort}
         loading={isLoading}
         emptyText={isError ? 'Assigned trainings could not be loaded.' : 'You have no assigned trainings.'}
       />

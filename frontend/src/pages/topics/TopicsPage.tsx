@@ -5,7 +5,7 @@ import { Plus, Eye, Pencil, Archive, Download, Printer, Trash2, RotateCcw, Copy 
 import { trainingType } from '@izlearn/shared';
 import { PageHeader } from '@/components/common/PageHeader';
 import { ExportMenu } from '@/components/common/ExportMenu';
-import { DataTable, Column } from '@/components/common/DataTable';
+import { DataTable, Column, type TableSort } from '@/components/common/DataTable';
 import { ESignatureModal, type ESignaturePayload } from '@/components/common/ESignatureModal';
 import { ReasonForChangeDialog } from '@/components/common/ReasonForChangeDialog';
 import { CloneCourseDialog } from '@/components/common/CloneCourseDialog';
@@ -100,6 +100,7 @@ export default function TopicsPage() {
   const [cloneTarget, setCloneTarget] = useState<{ id: string; title: string; topicCode?: string | null } | null>(null);
 
   const [page, setPage] = useState(1);
+  const [tableSort, setTableSort] = useState<TableSort | null>(null);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('ACTIVE');
   const [creating, setCreating] = useState(false);
@@ -111,8 +112,8 @@ export default function TopicsPage() {
   const [deleteTarget, setDeleteTarget] = useState<Topic | null>(null);
 
   const { data, isLoading } = useQuery({
-    queryKey: ['topics', { page, search, statusFilter }],
-    queryFn: () => svc.topics.list({ page, search: search || undefined, status: statusFilter }),
+    queryKey: ['topics', { page, search, statusFilter, tableSort }],
+    queryFn: () => svc.topics.list({ page, search: search || undefined, status: statusFilter, sortBy: tableSort?.key, sortDir: tableSort?.direction }),
   });
   const courseLookups = useQuery({
     queryKey: ['course-form-lookups'],
@@ -243,24 +244,25 @@ export default function TopicsPage() {
   }
 
   const columns: Column<Topic>[] = [
-    { key: 'topicNumber', header: 'SOP No.', render: (r) => <span className="font-mono text-xs">{r.topicNumber || r.topicCode}</span> },
+    { key: 'topicNumber', header: 'SOP No.', sortKey: 'topicNumber', render: (r) => <span className="font-mono text-xs">{r.topicNumber || r.topicCode}</span> },
     {
       key: 'title',
       header: 'Title',
+      sortKey: 'title',
       render: (r) => (
         <button className="text-left font-medium text-primary hover:underline" onClick={() => navigate(`/courses/${r.id}`)}>
           {r.title}
         </button>
       ),
     },
-    { key: 'trainingType', header: 'Type', render: (r) => typeLabels(r) },
-    { key: 'durationMinutes', header: 'Duration (min)' },
+    { key: 'trainingType', header: 'Type', sortKey: 'trainingType', render: (r) => typeLabels(r) },
+    { key: 'durationMinutes', header: 'Duration (min)', sortKey: 'durationMinutes' },
     // A reading course has no assessment, so its stored pass mark and attempt limit are unused
     // placeholders — showing them as "0%" and "1" would read as real settings.
     { key: 'passingScorePercent', header: 'Pass %', render: (r) => (r.requiresAssessment === false ? '—' : `${r.passingScorePercent}%`) },
     { key: 'maxAttempts', header: 'Max Attempts', render: (r) => (r.requiresAssessment === false ? '—' : r.maxAttempts) },
-    { key: 'currentVersion', header: 'Version', render: (r) => `v${r.currentVersion}` },
-    { key: 'topicStatus', header: 'Status', render: (r) => <Badge tone={STATUS_TONE[r.status] ?? 'default'}>{(r.status || 'DRAFT').charAt(0) + (r.status || 'DRAFT').slice(1).toLowerCase()}</Badge> },
+    { key: 'currentVersion', header: 'Version', sortKey: 'currentVersion', render: (r) => `v${r.currentVersion}` },
+    { key: 'topicStatus', header: 'Status', sortKey: 'status', render: (r) => <Badge tone={STATUS_TONE[r.status] ?? 'default'}>{(r.status || 'DRAFT').charAt(0) + (r.status || 'DRAFT').slice(1).toLowerCase()}</Badge> },
     {
       key: 'actions',
       header: 'Actions',
@@ -347,6 +349,8 @@ export default function TopicsPage() {
         pageSize={data?.pageSize}
         total={data?.total}
         onPageChange={setPage}
+        sort={tableSort}
+        onSortChange={(next) => { setTableSort(next); setPage(1); }}
         emptyText="No courses found."
       />
 

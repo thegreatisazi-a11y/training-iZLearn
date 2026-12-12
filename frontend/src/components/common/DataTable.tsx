@@ -1,15 +1,25 @@
-import { ReactNode } from 'react';
+import { ReactNode, useMemo, useState } from 'react';
 import { Table, THead, TBody, TR, TH, TD } from '../ui/table';
 import { PageLoader } from '../ui/spinner';
 import { EmptyState } from './EmptyState';
 import { Button } from '../ui/button';
+import { sortTableRows, type SortValue } from '@/lib/tableSort';
 
 export interface Column<T> {
   key: string;
   header: string;
   render?: (row: T) => ReactNode;
   className?: string;
+  /**
+   * Makes the column sortable. A server-paged table sends it to the API as `sortBy`, so it
+   * must be a field the API accepts; a table whose rows are all on screen sorts them here.
+   */
+  sortKey?: string;
+  /** Client-side sort value when the cell shows something other than `row[sortKey]`. */
+  sortValue?: (row: T) => SortValue;
 }
+
+export interface TableSort { key: string; direction: 'asc' | 'desc' }
 
 export function DataTable<T extends { id?: string }>({
   columns,
@@ -25,6 +35,9 @@ export function DataTable<T extends { id?: string }>({
   selectedIds,
   onToggleRow,
   onToggleAll,
+  sort,
+  onSortChange,
+  tableClassName,
 }: {
   columns: Column<T>[];
   rows: T[];
@@ -41,7 +54,24 @@ export function DataTable<T extends { id?: string }>({
   selectedIds?: Set<string>;
   onToggleRow?: (id: string) => void;
   onToggleAll?: (ids: string[], checked: boolean) => void;
+  sort?: TableSort | null;
+  onSortChange?: (sort: TableSort) => void;
+  tableClassName?: string;
 }) {
+  // Server sorting when the page handles it. Otherwise sort here, but only when every row is
+  // on screen: sorting one server page would silently reorder a fraction of the list.
+  const [localSort, setLocalSort] = useState<TableSort | null>(null);
+  const serverSorted = !!onSortChange;
+  const localSortable = !serverSorted && (!onPageChange || total <= rows.length);
+  const activeSort = serverSorted ? sort ?? null : localSortable ? localSort : null;
+  const changeSort = serverSorted ? onSortChange : localSortable ? setLocalSort : undefined;
+  const shownRows = useMemo(() => {
+    if (!localSortable || !localSort) return rows;
+    const column = columns.find((c) => c.sortKey === localSort.key);
+    return sortTableRows(rows, localSort, (row, key) =>
+      column?.sortValue ? column.sortValue(row) : ((row as Record<string, unknown>)[key] as SortValue));
+  }, [rows, columns, localSort, localSortable]);
+
   if (loading) return <PageLoader />;
   if (!rows.length) return <EmptyState message={emptyText} />;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
@@ -50,7 +80,7 @@ export function DataTable<T extends { id?: string }>({
 
   return (
     <div className="iz-card overflow-hidden">
-      <Table>
+      <Table className={tableClassName}>
         <THead>
           <TR>
             {selectable && (
@@ -64,14 +94,18 @@ export function DataTable<T extends { id?: string }>({
               </TH>
             )}
             {columns.map((c) => (
-              <TH key={c.key} className={c.className}>
-                {c.header}
+              <TH key={c.key} className={c.className} aria-sort={c.sortKey && activeSort?.key === c.sortKey ? (activeSort.direction === 'asc' ? 'ascending' : 'descending') : undefined}>
+                {c.sortKey && changeSort ? (
+                  <button type="button" className="inline-flex items-center gap-1 text-left uppercase hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary" onClick={() => changeSort({ key: c.sortKey!, direction: activeSort?.key === c.sortKey && activeSort?.direction === 'asc' ? 'desc' : 'asc' })}>
+                    {c.header}<span aria-hidden="true" className={activeSort?.key === c.sortKey ? 'text-primary' : 'text-slate-300'}>{activeSort?.key === c.sortKey ? (activeSort?.direction === 'asc' ? '↑' : '↓') : '↕'}</span>
+                  </button>
+                ) : c.header}
               </TH>
             ))}
           </TR>
         </THead>
         <TBody>
-          {rows.map((r, i) => (
+          {shownRows.map((r, i) => (
             <TR
               key={r.id ?? i}
               className={onRowClick ? 'cursor-pointer' : undefined}

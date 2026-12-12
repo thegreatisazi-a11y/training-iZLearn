@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../config/prisma';
+import { listOrderBy } from '../utils/listSort';
 import { AppError } from '../utils/response';
 import { auditContext } from '../utils/auditContext';
 import { validateUpload, scanFileForVirus, getExtension, generateStoredName } from '../utils/fileUtils';
@@ -8,7 +9,7 @@ import * as storage from './storage.service';
 import { recordEvent } from './auditTrail.service';
 import { snapshotVersion } from './topicVersionHistory.service';
 import { isConvertibleOffice, ensureConvertedPdfKey } from './officeConvert.service';
-import type { PaginationQuery } from '@izlearn/shared';
+import { MATERIAL_STATUS_LABELS, materialStatus, type MaterialStatusFilter, type PaginationQuery } from '@izlearn/shared';
 
 /** Object-storage key for a material's stored file. */
 const materialKey = (storedFileName: string) => `materials/${storedFileName}`;
@@ -302,9 +303,22 @@ export async function replaceMaterial(materialId: string, file: Express.Multer.F
  *    it does not supersede the course's existing current files (use Replace for that),
  *    so multiple library files can be attached to a draft and all stay current.
  */
+/**
+ * Only a LIVE file may be taken from the Material Library. An archived version was replaced
+ * or withdrawn for a reason, and a file awaiting publish is not approved content yet; copying
+ * either into a course would put it in front of learners without that review.
+ */
+function assertLiveLibrarySource(source: { isCurrentVersion: boolean; isObsolete: boolean; isStaged: boolean }) {
+  const status = materialStatus(source);
+  if (status !== 'live') {
+    throw AppError.badRequest(`Only a Live file can be taken from the Material Library. This file is ${MATERIAL_STATUS_LABELS[status]}.`);
+  }
+}
+
 export async function attachLibraryMaterial(sourceMaterialId: string, topicId: string, createdBy: string) {
   const source = await prisma.trainingMaterial.findFirst({ where: { id: sourceMaterialId, isDeleted: false } });
   if (!source) throw AppError.notFound('Source material not found');
+  assertLiveLibrarySource(source);
   const topic = await prisma.trainingTopic.findFirst({ where: { id: topicId, isDeleted: false } });
   if (!topic) throw AppError.notFound('Training course not found');
 
@@ -368,6 +382,7 @@ export async function replaceMaterialFromLibrary(materialId: string, sourceMater
   if (!old) throw AppError.notFound('Training material not found');
   const source = await prisma.trainingMaterial.findFirst({ where: { id: sourceMaterialId, isDeleted: false } });
   if (!source) throw AppError.notFound('Source library material not found');
+  assertLiveLibrarySource(source);
   const topic = await prisma.trainingTopic.findFirst({ where: { id: old.topicId, isDeleted: false } });
   if (!topic) throw AppError.notFound('Training course not found');
 
@@ -449,11 +464,27 @@ export async function lineageTopicIds(topicId: string): Promise<string[]> {
   return ids;
 }
 
+/**
+ * The stored-flag condition for each status filter (see materialStatus in the shared schema:
+ * the two must agree). `isStaged: { not: true }` also matches older rows that predate the field.
+ */
+function statusWhere(status: MaterialStatusFilter | undefined): Prisma.TrainingMaterialWhereInput | null {
+  switch (status) {
+    case 'live': return { isCurrentVersion: true, isObsolete: false };
+    case 'pending': return { isObsolete: false, isCurrentVersion: false, isStaged: true };
+    case 'archived': return { OR: [{ isObsolete: true }, { isCurrentVersion: false, isStaged: { not: true } }] };
+    case 'active': return { isObsolete: false, OR: [{ isCurrentVersion: true }, { isStaged: true }] };
+    default: return null; // 'all' or absent: every version (the course page relies on this)
+  }
+}
+
 export async function listMaterials(
-  q: PaginationQuery & { topicId?: string; topicIds?: string[]; fileType?: string; onlyCurrent?: boolean },
+  q: PaginationQuery & { topicId?: string; topicIds?: string[]; fileType?: string; onlyCurrent?: boolean; status?: MaterialStatusFilter },
 ) {
+  const byStatus = statusWhere(q.status);
   const where: Prisma.TrainingMaterialWhereInput = {
     isDeleted: false,
+    ...(byStatus ? { AND: [byStatus] } : {}),
     // UR-16: trainees (no material-management rights) may only see the current,
     // non-obsolete version of each material. Admins/coordinators see every version.
     ...(q.onlyCurrent ? { isCurrentVersion: true, isObsolete: false } : {}),
@@ -473,7 +504,10 @@ export async function listMaterials(
       where,
       skip: (q.page - 1) * q.pageSize,
       take: q.pageSize,
-      orderBy: { [q.sortBy || 'createdAt']: q.sortDir },
+      // "status" sorts Live → Awaiting publish → Archived (descending) or the reverse.
+      orderBy: q.sortBy === 'status'
+        ? [{ isCurrentVersion: q.sortDir }, { isStaged: q.sortDir }, { createdAt: 'desc' }, { id: 'asc' }]
+        : listOrderBy(q, ['originalFileName', 'fileType', 'version', 'createdAt'], 'createdAt', 'desc'),
     }),
     prisma.trainingMaterial.count({ where }),
   ]);

@@ -2,6 +2,7 @@ import { Request } from 'express';
 import type { ExportTable } from '../utils/exportTable';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../config/prisma';
+import { listOrderBy } from '../utils/listSort';
 import { AppError } from '../utils/response';
 import { auditedTransaction } from '../middlewares/auditTrail.middleware';
 import { auditContext } from '../utils/auditContext';
@@ -27,7 +28,7 @@ export async function listTNI(q: PaginationQuery & { userId?: string; status?: s
     ...(q.status && !archived ? { status: q.status as Prisma.EnumTNIStatusFilter['equals'] } : {}),
   };
   const [rows, total] = await Promise.all([
-    prisma.tNI.findMany({ where, skip: (q.page - 1) * q.pageSize, take: q.pageSize, orderBy: { createdAt: 'desc' } }),
+    prisma.tNI.findMany({ where, skip: (q.page - 1) * q.pageSize, take: q.pageSize, orderBy: listOrderBy(q, ['status', 'createdAt'], 'createdAt', 'desc') }),
     prisma.tNI.count({ where }),
   ]);
   // J2: resolve user + course ids → names so the Requests list shows the user and course.

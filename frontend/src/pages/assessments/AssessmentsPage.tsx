@@ -306,15 +306,15 @@ export default function AssessmentsPage() {
   });
 
   const mineColumns: Column<Attempt>[] = [
-    { key: 'topic', header: 'Course', render: (r) => topicLabel(r.topicNumber, r.topicTitle, r.topicId) },
-    { key: 'attemptNumber', header: 'Attempt', render: (r) => `#${r.attemptNumber}` },
-    { key: 'score', header: 'Score', render: (r) => (r.score == null ? '—' : `${r.score}%`) },
-    { key: 'isPassed', header: 'Result', render: (r) => (r.completedAt ? <Badge tone={r.isPassed ? 'COMPLETED' : 'REJECTED'}>{r.isPassed ? 'Passed' : 'Failed'}</Badge> : <Badge tone="IN_PROGRESS">In Progress</Badge>) },
-    { key: 'time', header: 'Time spent', render: (r) => fmtDuration(r.timeSpentSeconds) },
+    { key: 'topic', header: 'Course', sortKey: 'topic', sortValue: (r) => r.topicNumber ?? r.topicTitle, render: (r) => topicLabel(r.topicNumber, r.topicTitle, r.topicId) },
+    { key: 'attemptNumber', header: 'Attempt', sortKey: 'attemptNumber', render: (r) => `#${r.attemptNumber}` },
+    { key: 'score', header: 'Score', sortKey: 'score', render: (r) => (r.score == null ? '—' : `${r.score}%`) },
+    { key: 'isPassed', header: 'Result', sortKey: 'isPassed', render: (r) => (r.completedAt ? <Badge tone={r.isPassed ? 'COMPLETED' : 'REJECTED'}>{r.isPassed ? 'Passed' : 'Failed'}</Badge> : <Badge tone="IN_PROGRESS">In Progress</Badge>) },
+    { key: 'time', header: 'Time spent', sortKey: 'timeSpentSeconds', render: (r) => fmtDuration(r.timeSpentSeconds) },
     // Why the attempt ended — so a technical failure (network/system/device) is visible
     // and the learner isn't unfairly judged on a result caused by something outside them.
-    { key: 'reason', header: 'Reason', render: (r) => r.submissionReasonLabel ?? '—' },
-    { key: 'completedAt', header: 'Completed', render: (r) => formatDateTime(r.completedAt) },
+    { key: 'reason', header: 'Reason', sortKey: 'reason', sortValue: (r) => r.submissionReasonLabel, render: (r) => r.submissionReasonLabel ?? '—' },
+    { key: 'completedAt', header: 'Completed', sortKey: 'completedAt', render: (r) => formatDateTime(r.completedAt) },
     {
       key: 'actions',
       header: '',
@@ -336,12 +336,12 @@ export default function AssessmentsPage() {
 
   // Item 3: managed (team / org-wide) completed attempts — View + Download of others' tests.
   const managedColumns: Column<ManagedAttempt>[] = [
-    { key: 'user', header: 'Employee', render: (r) => (r.userFullName ? `${r.userFullName}${r.employeeId ? ` (${r.employeeId})` : ''}` : r.userId) },
-    { key: 'topic', header: 'Course', render: (r) => topicLabel(r.topicNumber, r.topicTitle, r.topicId) },
-    { key: 'attemptNumber', header: 'Attempt', render: (r) => `#${r.attemptNumber}` },
-    { key: 'score', header: 'Score', render: (r) => (r.score == null ? '—' : `${r.score}%`) },
-    { key: 'isPassed', header: 'Result', render: (r) => <Badge tone={r.isPassed ? 'COMPLETED' : 'REJECTED'}>{r.isPassed ? 'Passed' : 'Failed'}</Badge> },
-    { key: 'completedAt', header: 'Completed', render: (r) => formatDateTime(r.completedAt) },
+    { key: 'user', header: 'Employee', sortKey: 'user', sortValue: (r) => r.userFullName, render: (r) => (r.userFullName ? `${r.userFullName}${r.employeeId ? ` (${r.employeeId})` : ''}` : r.userId) },
+    { key: 'topic', header: 'Course', sortKey: 'topic', sortValue: (r) => r.topicNumber ?? r.topicTitle, render: (r) => topicLabel(r.topicNumber, r.topicTitle, r.topicId) },
+    { key: 'attemptNumber', header: 'Attempt', sortKey: 'attemptNumber', render: (r) => `#${r.attemptNumber}` },
+    { key: 'score', header: 'Score', sortKey: 'score', render: (r) => (r.score == null ? '—' : `${r.score}%`) },
+    { key: 'isPassed', header: 'Result', sortKey: 'isPassed', render: (r) => <Badge tone={r.isPassed ? 'COMPLETED' : 'REJECTED'}>{r.isPassed ? 'Passed' : 'Failed'}</Badge> },
+    { key: 'completedAt', header: 'Completed', sortKey: 'completedAt', render: (r) => formatDateTime(r.completedAt) },
     {
       key: 'actions',
       header: '',
@@ -366,9 +366,9 @@ export default function AssessmentsPage() {
   ];
 
   const blockedColumns: Column<BlockedAssignment>[] = [
-    { key: 'user', header: 'Employee', render: (r) => (r.userFullName ? `${r.userFullName}${r.employeeId ? ` (${r.employeeId})` : ''}` : r.userId) },
-    { key: 'topic', header: 'Course', render: (r) => topicLabel(r.topicNumber, r.topicTitle, r.topicId) },
-    { key: 'status', header: 'Status', render: (r) => <Badge tone={r.status}>{r.status}</Badge> },
+    { key: 'user', header: 'Employee', sortKey: 'user', sortValue: (r) => r.userFullName, render: (r) => (r.userFullName ? `${r.userFullName}${r.employeeId ? ` (${r.employeeId})` : ''}` : r.userId) },
+    { key: 'topic', header: 'Course', sortKey: 'topic', sortValue: (r) => r.topicNumber ?? r.topicTitle, render: (r) => topicLabel(r.topicNumber, r.topicTitle, r.topicId) },
+    { key: 'status', header: 'Status', sortKey: 'status', render: (r) => <Badge tone={r.status}>{r.status}</Badge> },
     {
       key: 'actions',
       header: '',

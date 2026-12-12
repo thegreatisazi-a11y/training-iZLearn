@@ -409,6 +409,7 @@ export default function CertificateTemplatesPage() {
     {
       key: 'templateName',
       header: 'Name',
+      sortKey: 'templateName',
       render: (r) => (
         <span className="font-medium text-slate-800">
           {r.templateName}
@@ -416,12 +417,13 @@ export default function CertificateTemplatesPage() {
         </span>
       ),
     },
-    { key: 'certificateType', header: 'Type' },
-    { key: 'orientation', header: 'Orientation' },
-    { key: 'pageSize', header: 'Size' },
+    { key: 'certificateType', header: 'Type', sortKey: 'certificateType' },
+    { key: 'orientation', header: 'Orientation', sortKey: 'orientation' },
+    { key: 'pageSize', header: 'Size', sortKey: 'pageSize' },
     {
       key: 'status',
       header: 'Status',
+      sortKey: 'isActive',
       render: (r) => <Badge tone={r.isActive ? 'APPROVED' : 'default'}>{r.isActive ? 'Active' : 'Inactive'}</Badge>,
     },
     {

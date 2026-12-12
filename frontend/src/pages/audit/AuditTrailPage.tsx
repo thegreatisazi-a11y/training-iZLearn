@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { ExportMenu } from '@/components/common/ExportMenu';
 import { PageHeader } from '@/components/common/PageHeader';
@@ -14,7 +14,7 @@ import { printPdfBlob } from '@/lib/print';
 import { apiError } from '@/lib/axios';
 import { toast } from '@/store/uiStore';
 import { formatDateTime, formatDateTimeSeconds } from '@/lib/format';
-import { AUDIT_ENTITY_LABELS, auditEntityLabel } from '@izlearn/shared';
+import { AUDIT_ENTITY_LABELS, auditEntityLabel, formatAuditChangeDetails, formatAuditRecordLabel } from '@izlearn/shared';
 
 interface AuditEntry {
   id: string;
@@ -31,43 +31,6 @@ interface AuditEntry {
   newValue?: Record<string, unknown> | null;
 }
 
-// Internal/noisy fields excluded from the human-readable diff.
-const DIFF_IGNORE = new Set(['updatedAt', 'createdAt', 'passwordChangedAt', 'lastLoginAt', 'id']);
-const DIFF_REDACT = new Set(['passwordHash', 'signaturePasswordHash', 'refreshToken', 'password', 'signaturePassword']);
-
-// CR-8: friendly labels for the common audited fields; anything not listed is
-// de-camelCased automatically.
-const FIELD_LABELS: Record<string, string> = {
-  activeRoleName: 'Active Role',
-  fullName: 'Full Name',
-  email: 'Email',
-  isActive: 'Active',
-  isDeleted: 'Deleted',
-  status: 'Status',
-  notRequiredReason: 'Not Required Reason',
-  notRequiredBy: 'Marked Not Required By',
-  notRequiredAt: 'Marked Not Required At',
-  roleName: 'Role Name',
-  description: 'Description',
-  permissions: 'Permissions',
-  title: 'Title',
-  topicNumber: 'Course Number',
-  sopNumber: 'SOP Number',
-  passingScorePercent: 'Passing Score (%)',
-  maxAttempts: 'Max Attempts',
-  durationMinutes: 'Duration (min)',
-  assessmentTimeMinutes: 'Assessment Time (min)',
-  requiresAssessment: 'Requires Assessment',
-  dueDate: 'Due Date',
-  refresherDueDate: 'Refresher Due',
-  effectiveDate: 'Effective Date',
-  reviewDate: 'Review Date',
-  supervisorId: 'Reporting Manager',
-  departmentId: 'Department',
-  locationId: 'Location',
-  userType: 'User Type',
-};
-
 /**
  * Display labels for the stored `entityType` values.
  *
@@ -82,10 +45,6 @@ const ENTITY_TYPE_OPTIONS = Object.keys(AUDIT_ENTITY_LABELS)
   .map((value) => ({ value, label: AUDIT_ENTITY_LABELS[value] }))
   .sort((a, b) => a.label.localeCompare(b.label));
 
-function fieldLabel(k: string): string {
-  return FIELD_LABELS[k] ?? k.replace(/([A-Z])/g, ' $1').replace(/^./, (c) => c.toUpperCase()).replace(/\sId$/, '');
-}
-
 // Fields whose values are user IDs — resolved to the user's name in change details.
 const USER_ID_FIELDS = new Set([
   'approvedBy', 'createdBy', 'updatedBy', 'assignedBy', 'decidedBy', 'changedBy', 'identifiedBy',
@@ -94,71 +53,14 @@ const USER_ID_FIELDS = new Set([
 // Fields whose values are department / location IDs — resolved to their name in change details.
 const DEPT_ID_FIELDS = new Set(['departmentId']);
 const LOC_ID_FIELDS = new Set(['locationId']);
-// Field changes that are pure system housekeeping — used to give a login-style update a
-// meaningful summary instead of dumping the whole record when nothing user-facing changed.
-const HOUSEKEEPING_FIELDS = ['lastLoginAt', 'failedLoginAttempts', 'lockedUntil', 'passwordChangedAt'];
-
-// Friendly description for event-style actions that carry no before/after field diff,
-// so every audit row shows a meaningful detail (never a bare "—").
-const ACTION_DESCRIPTION: Record<string, string> = {
-  LOGIN: 'Signed in',
-  LOGOUT: 'Signed out',
-  LOGIN_FAILED: 'Sign-in failed',
-  SESSION_UNLOCKED: 'Session unlocked',
-  ROLE_SWITCH: 'Active role switched',
-  SESSION_LOCKED: 'Session locked (inactivity)',
-  SESSION_TERMINATED: 'Session terminated',
-  FILE_DOWNLOAD: 'File downloaded',
-  FILE_UPLOAD: 'File uploaded',
-  PRINT: 'Printed',
-  EXPORT: 'Exported',
-  ESIGN: 'Electronic signature applied',
-  ACKNOWLEDGE: 'Acknowledged',
-  ACCESS_DENIED: 'Access denied',
-  RATE_LIMITED: 'Rate limited',
-  BACKUP_TRIGGERED: 'Backup triggered',
-  CERTIFICATE_GENERATED: 'Certificate generated',
-  PERMISSION_CHANGE: 'Permissions changed',
-  CONFIG_CHANGE: 'Configuration changed',
-  AUTO_DEACTIVATED_AD_SYNC: 'Auto-deactivated (AD sync)',
-  ASSESSMENT_SUBMITTED: 'Assessment submitted',
-};
-
-const ISO_DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
-
 type ResolveName = (id: string) => string | undefined;
 interface NameResolvers {
   user: ResolveName;
   dept: ResolveName;
   loc: ResolveName;
-}
-
-function fmtVal(v: unknown, key?: string, resolvers?: NameResolvers): string {
-  if (v === null || v === undefined) return '∅';
-  if (key === 'status' && typeof v === 'string') {
-    return v.toLowerCase().replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
-  }
-  // Resolve id-valued fields to a human name instead of showing the raw UUID.
-  if (key && typeof v === 'string' && resolvers) {
-    if (USER_ID_FIELDS.has(key)) {
-      const name = resolvers.user(v);
-      if (name) return name;
-    } else if (DEPT_ID_FIELDS.has(key)) {
-      const name = resolvers.dept(v);
-      if (name) return name;
-    } else if (LOC_ID_FIELDS.has(key)) {
-      const name = resolvers.loc(v);
-      if (name) return name;
-    }
-  }
-  if (typeof v === 'boolean') return v ? 'Yes' : 'No';
-  if (typeof v === 'string' && ISO_DATE.test(v)) return formatDateTime(v);
-  if (typeof v === 'object') {
-    const s = JSON.stringify(v);
-    return s.length > 60 ? `${s.slice(0, 57)}…` : s;
-  }
-  const s = String(v);
-  return s.length > 60 ? `${s.slice(0, 57)}…` : s;
+  role?: ResolveName;
+  topic?: ResolveName;
+  functionalRole?: ResolveName;
 }
 
 /**
@@ -169,48 +71,66 @@ function fmtVal(v: unknown, key?: string, resolvers?: NameResolvers): string {
  * User-id fields are resolved to names.
  */
 export function changeSummary(entry: AuditEntry, resolvers?: NameResolvers): string {
-  const { action, oldValue, newValue } = entry;
-  if (action === 'CREATE') return 'Record created';
-  if (action === 'SOFT_DELETE') return 'Record removed (soft-delete)';
-  // Older training-exception audits stored a full old row but only a two-field
-  // patch as newValue. Compare only fields present in that patch; absent fields
-  // were not deleted, and must not appear as "→ ∅".
-  if (action === 'UPDATE' && entry.entityType === 'TrainingAssignment' && oldValue && newValue &&
-      (newValue.status === 'NOT_REQUIRED' || (oldValue.status === 'NOT_REQUIRED' && newValue.status === 'PENDING')) &&
-      Object.keys(newValue).every((k) => k === 'status' || k === 'notRequiredReason')) {
-    return Object.entries(newValue)
-      .filter(([k, v]) => JSON.stringify(oldValue[k]) !== JSON.stringify(v))
-      .map(([k, v]) => `${fieldLabel(k)}: ${fmtVal(oldValue[k], k, resolvers)} → ${fmtVal(v, k, resolvers)}`)
-      .join('; ') || 'No data fields changed';
-  }
-  // A true before/after update: show only the fields that actually changed.
-  if (oldValue && newValue && typeof oldValue === 'object' && typeof newValue === 'object') {
-    const keys = new Set([...Object.keys(oldValue), ...Object.keys(newValue)]);
-    const changes: string[] = [];
-    for (const k of keys) {
-      if (DIFF_IGNORE.has(k)) continue;
-      if (DIFF_REDACT.has(k)) continue;
-      const ov = (oldValue as Record<string, unknown>)[k];
-      const nv = (newValue as Record<string, unknown>)[k];
-      if (JSON.stringify(ov) !== JSON.stringify(nv)) changes.push(`${fieldLabel(k)}: ${fmtVal(ov, k, resolvers)} → ${fmtVal(nv, k, resolvers)}`);
-    }
-    if (changes.length) return changes.slice(0, 8).join('; ') + (changes.length > 8 ? ` (+${changes.length - 8} more)` : '');
-    // Both snapshots exist but only ignored/system fields differ (e.g. lastLoginAt on
-    // every sign-in). Never dump the whole record here — that's what made these rows
-    // unreadable. Say what actually happened instead.
-    const housekeeping = HOUSEKEEPING_FIELDS.some(
-      (k) => JSON.stringify((oldValue as Record<string, unknown>)[k]) !== JSON.stringify((newValue as Record<string, unknown>)[k]),
-    );
-    return housekeeping ? 'Sign-in / account activity (no data fields changed)' : 'No data fields changed';
-  }
-  // Event payload (newValue only, no before-snapshot) — e.g. ESIGN { meaning }, FILE_DOWNLOAD { originalFileName }.
-  if (newValue && typeof newValue === 'object' && !Array.isArray(newValue)) {
-    const parts = Object.entries(newValue as Record<string, unknown>)
-      .filter(([k]) => !DIFF_IGNORE.has(k) && !DIFF_REDACT.has(k))
-      .map(([k, v]) => `${fieldLabel(k)}: ${fmtVal(v, k, resolvers)}`);
-    if (parts.length) return parts.slice(0, 8).join('; ');
-  }
-  return ACTION_DESCRIPTION[action] ?? '—';
+  return formatAuditChangeDetails(entry, {
+    resolveId: (key, id) => {
+      if (USER_ID_FIELDS.has(key) || ['actorId', 'triggeredBy', 'byUserId'].includes(key)) return resolvers?.user(id);
+      if (DEPT_ID_FIELDS.has(key)) return resolvers?.dept(id);
+      if (LOC_ID_FIELDS.has(key)) return resolvers?.loc(id);
+      if (key === 'roleId' || key === 'roleIds') return resolvers?.role?.(id);
+      if (key === 'topicId' || key === 'topicIds') return resolvers?.topic?.(id);
+      if (key === 'designationId' || key === 'designationIds' || key === 'functionalRoleId') return resolvers?.functionalRole?.(id);
+      return undefined;
+    },
+    formatDate: formatDateTime,
+  });
+}
+
+/**
+ * An action code that may wrap only between its words: FILE_DOWNLOAD breaks as
+ * FILE_/DOWNLOAD, never as FILE_DOWNLOA/D. The code itself is shown unchanged — it is the
+ * stored value an auditor searches and exports by, so it is not reworded.
+ */
+function ActionCode({ code }: { code: string }) {
+  const parts = code.split('_');
+  return (
+    <Badge className="max-w-full whitespace-normal break-normal rounded-md leading-4" tone={code}>
+      <span>{parts.map((p, i) => (i < parts.length - 1 ? <Fragment key={i}>{p}_<wbr /></Fragment> : <Fragment key={i}>{p}</Fragment>))}</span>
+    </Badge>
+  );
+}
+
+/** "Label: value" lines from formatAuditChangeDetails, shown as a compact label/value list. */
+function ChangeDetails({ text }: { text: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const lines = text.split('\n').filter((l) => l.trim());
+  if (!lines.length) return <span className="text-slate-400">—</span>;
+  // A long entry (a whole permission matrix, say) is collapsed so one row cannot fill the
+  // page; the full text is one click away and always complete in the export.
+  const long = text.length > 320 || lines.length > 6;
+  return (
+    <div>
+    <dl className={`space-y-1 text-xs leading-5${long && !expanded ? ' line-clamp-6' : ''}`}>
+      {lines.map((line, i) => {
+        const at = line.indexOf(': ');
+        // Only a short leading label counts as one; anything else is a free-text line.
+        if (at > 0 && at <= 40) {
+          return (
+            <div key={i} className="break-words">
+              <dt className="inline font-medium text-slate-500">{line.slice(0, at)}: </dt>
+              <dd className="inline text-slate-700">{line.slice(at + 2)}</dd>
+            </div>
+          );
+        }
+        return <div key={i} className="break-words text-slate-700">{line}</div>;
+      })}
+    </dl>
+    {long && (
+      <button type="button" className="mt-1 text-xs font-medium text-primary hover:underline" aria-expanded={expanded} onClick={() => setExpanded((v) => !v)}>
+        {expanded ? 'Show less' : 'Show all'}
+      </button>
+    )}
+    </div>
+  );
 }
 
 const ACTIONS = [
@@ -236,10 +156,6 @@ export default function AuditTrailPage() {
   // Resolve department / location IDs in change details to their names (CR: item 5).
   const deptNameById = useMemo(() => byId(names?.departments), [names]);
   const locNameById = useMemo(() => byId(names?.locations), [names]);
-  const resolvers: NameResolvers = useMemo(
-    () => ({ user: (id) => userNameById.get(id), dept: (id) => deptNameById.get(id), loc: (id) => locNameById.get(id) }),
-    [userNameById, deptNameById, locNameById],
-  );
   // Options for the User filter dropdown (searchable), mirroring the Reports page.
   const userOpts = useMemo(
     () =>
@@ -251,13 +167,25 @@ export default function AuditTrailPage() {
   );
 
   // CR-AU1: resolve the audited record's id → a readable name per entity type.
+  const topicNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const t of names?.courses ?? []) {
+      const name = [t.code, t.title].filter(Boolean).join(' – ');
+      if (name) map.set(t.id, name);
+    }
+    return map;
+  }, [names]);
+  const roleNameById = useMemo(() => byId(names?.roles), [names]);
+  const functionalRoleNameById = useMemo(() => byId(names?.designations), [names]);
+  const resolvers: NameResolvers = useMemo(
+    () => ({
+      user: (id) => userNameById.get(id), dept: (id) => deptNameById.get(id), loc: (id) => locNameById.get(id),
+      role: (id) => roleNameById.get(id), topic: (id) => topicNameById.get(id),
+      functionalRole: (id) => functionalRoleNameById.get(id),
+    }),
+    [userNameById, deptNameById, locNameById, roleNameById, topicNameById, functionalRoleNameById],
+  );
   const recordName = useMemo(() => {
-    const topic = new Map<string, string>();
-    for (const t of names?.courses ?? []) topic.set(t.id, t.code || t.title || t.id);
-    const role = new Map<string, string>();
-    for (const r of names?.roles ?? []) role.set(r.id, r.name || r.id);
-    const fr = new Map<string, string>();
-    for (const d of names?.designations ?? []) fr.set(d.id, d.name || d.id);
     return (entityType: string, entityId: string | null): string | null => {
       if (!entityId) return null;
       switch (entityType) {
@@ -265,16 +193,16 @@ export default function AuditTrailPage() {
         case 'UserCreationRequest':
           return userNameById.get(entityId) ?? null;
         case 'TrainingTopic':
-          return topic.get(entityId) ?? null;
+          return topicNameById.get(entityId) ?? null;
         case 'Role':
-          return role.get(entityId) ?? null;
+          return roleNameById.get(entityId) ?? null;
         case 'DesignationMaster':
-          return fr.get(entityId) ?? null;
+          return functionalRoleNameById.get(entityId) ?? null;
         default:
           return null;
       }
     };
-  }, [names, userNameById]);
+  }, [topicNameById, roleNameById, functionalRoleNameById, userNameById]);
   // Item 7: live export progress percentage.
   const [exportPct, setExportPct] = useState<number | null>(null);
 
@@ -349,18 +277,31 @@ export default function AuditTrailPage() {
   }
 
   const columns: Column<AuditEntry>[] = [
-    { key: 'timestamp', header: 'Timestamp', render: (r) => formatDateTimeSeconds(r.timestamp) },
+    {
+      key: 'timestamp',
+      header: 'Timestamp',
+      render: (r) => {
+        // Date over time, so the column stays narrow and both stay readable.
+        const [date, time] = formatDateTimeSeconds(r.timestamp).split(' ');
+        return (
+          <div className="tabular-nums">
+            <div className="text-slate-700">{date}</div>
+            {time && <div className="text-xs text-slate-500">{time}</div>}
+          </div>
+        );
+      },
+    },
     {
       key: 'userUsername',
       header: 'User / Active Role',
       render: (r) => (
         <div>
-          <div className="font-medium">{r.userUsername || r.userFullName}</div>
+          <div className="break-words font-medium text-slate-800">{r.userUsername || r.userFullName}</div>
           <div className="mt-0.5 text-xs text-slate-500">{r.activeRoleName ? `As ${r.activeRoleName}` : 'Role context unavailable'}</div>
         </div>
       ),
     },
-    { key: 'action', header: 'Action', render: (r) => <Badge tone={r.action}>{r.action}</Badge> },
+    { key: 'action', header: 'Action', render: (r) => <ActionCode code={r.action} /> },
     // The stored value stays as-is; only what the user reads is mapped (see ENTITY_LABELS).
     { key: 'entityType', header: 'Entity', render: (r) => auditEntityLabel(r.entityType) },
     {
@@ -368,14 +309,12 @@ export default function AuditTrailPage() {
       header: 'Record',
       render: (r) => {
         // Prefer the backend-resolved label (covers all entity types), then the local
-        // resolver, then fall back to the raw id only if nothing resolved.
+        // resolver, then a readable unavailable label if nothing resolved.
         const name = r.entityLabel ?? recordName(r.entityType, r.entityId);
-        const full = name ?? r.entityId ?? null;
-        if (!full) return '—';
-        // Item 4: keep the FULL value in the DOM (so selecting/copying yields the whole
-        // string, not the visual "scheduli…") and truncate only visually with CSS.
+        const full = formatAuditRecordLabel(r.entityType, r.entityId, name);
+        // Allow the full record name to use multiple lines instead of hiding it.
         return (
-          <span className={`block max-w-[16rem] truncate ${name ? 'text-slate-700' : 'font-mono text-xs text-slate-500'}`} title={full}>
+          <span className="block whitespace-normal break-words text-slate-700" title={full}>
             {full}
           </span>
         );
@@ -384,10 +323,24 @@ export default function AuditTrailPage() {
     {
       key: 'changeDetails',
       header: 'Change Details',
-      render: (r) => <span className="block max-w-md whitespace-pre-wrap break-words text-xs text-slate-600">{changeSummary(r, resolvers)}</span>,
+      render: (r) => <ChangeDetails text={changeSummary(r, resolvers)} />,
     },
-    { key: 'reasonForChange', header: 'Remark', render: (r) => r.reasonForChange ?? '—' },
+    {
+      key: 'reasonForChange',
+      header: 'Remark',
+      render: (r) => (r.reasonForChange ? <span className="block break-words text-slate-700">{r.reasonForChange}</span> : <span className="text-slate-400">—</span>),
+    },
   ];
+  // Fixed widths so long records and details wrap inside their column instead of pushing
+  // the others around. Rows are separated by lines only — no vertical borders.
+  const widths: Record<string, string> = {
+    timestamp: 'w-[8%]', userUsername: 'w-[12%]', action: 'w-[12%]', entityType: 'w-[10%]',
+    record: 'w-[17%]', changeDetails: 'w-[28%]', reasonForChange: 'w-[13%]',
+  };
+  const auditColumns = columns.map((column) => ({
+    ...column,
+    className: `${widths[column.key] ?? ''} py-3 align-top whitespace-normal`,
+  }));
 
   return (
     <div>
@@ -455,7 +408,8 @@ export default function AuditTrailPage() {
       </Card>
 
       <DataTable
-        columns={columns}
+        columns={auditColumns}
+        tableClassName="table-fixed min-w-[1100px] [&_tbody]:divide-slate-200 [&_thead_th]:border-b [&_thead_th]:border-slate-200"
         rows={(data?.data ?? []) as unknown as AuditEntry[]}
         loading={isLoading}
         page={page}

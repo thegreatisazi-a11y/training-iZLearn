@@ -134,11 +134,11 @@ export default function AttendancePage() {
   });
 
   const recordColumns: Column<AttendanceEntry>[] = [
-    { key: 'userFullName', header: 'Trainee', render: (r) => r.userFullName ?? r.userId },
-    { key: 'employeeId', header: 'Employee ID', render: (r) => r.employeeId ?? '—' },
-    { key: 'status', header: 'Status', render: (r) => <Badge tone={r.status === 'PRESENT' ? 'COMPLETED' : 'REJECTED'}>{r.status}</Badge> },
-    { key: 'method', header: 'Method', render: (r) => (r.method ? r.method.replace(/_/g, ' ') : '—') },
-    { key: 'markedAt', header: 'Marked At', render: (r) => formatDateTime(r.markedAt) },
+    { key: 'userFullName', header: 'Trainee', sortKey: 'userFullName', sortValue: (r) => r.userFullName ?? r.userId, render: (r) => r.userFullName ?? r.userId },
+    { key: 'employeeId', header: 'Employee ID', sortKey: 'employeeId', render: (r) => r.employeeId ?? '—' },
+    { key: 'status', header: 'Status', sortKey: 'status', render: (r) => <Badge tone={r.status === 'PRESENT' ? 'COMPLETED' : 'REJECTED'}>{r.status}</Badge> },
+    { key: 'method', header: 'Method', sortKey: 'method', render: (r) => (r.method ? r.method.replace(/_/g, ' ') : '—') },
+    { key: 'markedAt', header: 'Marked At', sortKey: 'markedAt', render: (r) => formatDateTime(r.markedAt) },
   ];
 
   const trainees = schedule.data?.trainees ?? [];

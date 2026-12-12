@@ -2,6 +2,7 @@ import { Request } from 'express';
 import type { ExportTable } from '../utils/exportTable';
 import { Prisma, UserType } from '@prisma/client';
 import { prisma } from '../config/prisma';
+import { listOrderBy } from '../utils/listSort';
 import { AppError } from '../utils/response';
 import { auditedTransaction } from '../middlewares/auditTrail.middleware';
 import { auditContext } from '../utils/auditContext';
@@ -230,7 +231,7 @@ export async function listRequests(q: PaginationQuery) {
       where,
       skip: (q.page - 1) * q.pageSize,
       take: q.pageSize,
-      orderBy: { [q.sortBy || 'createdAt']: q.sortDir },
+      orderBy: listOrderBy(q, ['fullName', 'employeeId', 'windowsUsername', 'userType', 'status', 'createdAt'], 'createdAt', 'desc'),
     }),
     prisma.userCreationRequest.count({ where }),
   ]);
@@ -435,7 +436,7 @@ export async function listUsers(q: PaginationQuery & { isActive?: boolean }, sco
       where,
       skip: (q.page - 1) * q.pageSize,
       take: q.pageSize,
-      orderBy: { [q.sortBy || 'fullName']: q.sortDir },
+      orderBy: listOrderBy(q, ['fullName', 'employeeId', 'windowsUsername', 'userType', 'isActive'], 'fullName', 'asc'),
     }),
     prisma.user.count({ where }),
   ]);
@@ -456,7 +457,7 @@ export async function listUsersForExport(q: PaginationQuery, scope: UserListScop
     ...userScopeWhere(scope),
     ...(searchOr ? { OR: searchOr } : {}),
   };
-  const rows = await prisma.user.findMany({ where, orderBy: { [q.sortBy || 'fullName']: q.sortDir } });
+  const rows = await prisma.user.findMany({ where, orderBy: listOrderBy(q, ['fullName', 'employeeId', 'windowsUsername', 'userType', 'isActive'], 'fullName', 'asc') });
   return withRoleNames(await withNames(rows));
 }
 
@@ -919,7 +920,7 @@ export async function listMyTeam(supervisorId: string, seeAll: boolean, q: Pagin
   // into memory at once. The per-user aggregations below are scoped to this page's ids.
   const [total, users] = await Promise.all([
     prisma.user.count({ where }),
-    prisma.user.findMany({ where, orderBy: { fullName: 'asc' }, skip: (q.page - 1) * q.pageSize, take: q.pageSize }),
+    prisma.user.findMany({ where, orderBy: listOrderBy(q, ['fullName', 'employeeId'], 'fullName', 'asc'), skip: (q.page - 1) * q.pageSize, take: q.pageSize }),
   ]);
   const ids = users.map((u) => u.id);
   if (!ids.length) return { data: [], total, page: q.page, pageSize: q.pageSize };

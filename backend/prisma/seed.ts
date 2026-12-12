@@ -176,6 +176,14 @@ async function bootstrapRolesAndConfig(): Promise<string> {
 /** Versioned release update; never runs as part of backend startup or bootstrap. */
 export async function runReleaseMigrations(): Promise<void> {
   await clearBootstrapEmployeeId(prisma);
+  // Older databases describe the upload limit as "hard ceiling 1 GB", which never existed:
+  // 0 means no limit. Keep the stored wording in step with the default (only the
+  // description changes; the configured value is left as the administrator set it).
+  const uploadLimitDescription = DEFAULT_SYSTEM_CONFIG['upload.max_size_mb'].description;
+  await prisma.systemConfig.updateMany({
+    where: { key: 'upload.max_size_mb', NOT: { description: uploadLimitDescription } },
+    data: { description: uploadLimitDescription },
+  });
   await backfillMissingFlags(prisma);
   await migrateJdWorkflowPermissions(prisma);
   const tniArchiveMarker = 'migration.tni_archive_permission_v1';

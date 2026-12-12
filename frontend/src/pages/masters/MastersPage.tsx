@@ -16,6 +16,7 @@ import { useAuthStore } from '@/store/authStore';
 import { toast } from '@/store/uiStore';
 import { apiError } from '@/lib/axios';
 import { svc } from '@/services';
+import { useServerSort } from '@/hooks/useServerSort';
 
 interface MasterRow {
   id: string;
@@ -127,7 +128,8 @@ function LocationsTab({ rights }: { rights: MasterRights }) {
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState<StatusFilter>('active');
 
-  const params = { page, pageSize: 50, includeInactive: statusWantsInactive(status) };
+  const tableSort = useServerSort(setPage);
+  const params = { page, pageSize: 50, includeInactive: statusWantsInactive(status), ...tableSort.sortParams };
   const { data, isLoading } = useQuery({ queryKey: ['locations', params], queryFn: () => svc.locations.list(params) });
   const allRows = (data?.data ?? []) as unknown as MasterRow[];
   const rows = filterMasterRows(allRows, search, status);
@@ -160,9 +162,9 @@ function LocationsTab({ rights }: { rights: MasterRights }) {
   }
 
   const columns: Column<MasterRow>[] = [
-    { key: 'name', header: 'Name' },
-    { key: 'description', header: 'Description' },
-    { key: 'status', header: 'Status', render: (r) => <Badge tone={r.isActive ? 'APPROVED' : 'default'}>{r.isActive ? 'Active' : 'Inactive'}</Badge> },
+    { key: 'name', header: 'Name', sortKey: 'name' },
+    { key: 'description', header: 'Description', sortKey: 'description' },
+    { key: 'status', header: 'Status', sortKey: 'isActive', render: (r) => <Badge tone={r.isActive ? 'APPROVED' : 'default'}>{r.isActive ? 'Active' : 'Inactive'}</Badge> },
     {
       key: 'actions',
       header: 'Actions',
@@ -205,6 +207,8 @@ function LocationsTab({ rights }: { rights: MasterRights }) {
         pageSize={data?.pageSize ?? 50}
         total={data?.total ?? 0}
         onPageChange={setPage}
+        sort={tableSort.sort}
+        onSortChange={tableSort.onSortChange}
         emptyText="No locations found."
       />
 
@@ -292,7 +296,8 @@ function DepartmentsTab({ rights }: { rights: MasterRights }) {
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState<StatusFilter>('active');
 
-  const params = { page, pageSize: 50, includeInactive: statusWantsInactive(status) };
+  const tableSort = useServerSort(setPage);
+  const params = { page, pageSize: 50, includeInactive: statusWantsInactive(status), ...tableSort.sortParams };
   const { data, isLoading } = useQuery({ queryKey: ['departments', params], queryFn: () => svc.departments.list(params) });
   const allRows = (data?.data ?? []) as unknown as MasterRow[];
   const rows = filterMasterRows(allRows, search, status);
@@ -329,9 +334,9 @@ function DepartmentsTab({ rights }: { rights: MasterRights }) {
   }
 
   const columns: Column<MasterRow>[] = [
-    { key: 'name', header: 'Name' },
+    { key: 'name', header: 'Name', sortKey: 'name' },
     { key: 'locationName', header: 'Location', render: (r) => locationName(r.locationId) },
-    { key: 'status', header: 'Status', render: (r) => <Badge tone={r.isActive ? 'APPROVED' : 'default'}>{r.isActive ? 'Active' : 'Inactive'}</Badge> },
+    { key: 'status', header: 'Status', sortKey: 'isActive', render: (r) => <Badge tone={r.isActive ? 'APPROVED' : 'default'}>{r.isActive ? 'Active' : 'Inactive'}</Badge> },
     {
       key: 'actions',
       header: 'Actions',
@@ -374,6 +379,8 @@ function DepartmentsTab({ rights }: { rights: MasterRights }) {
         pageSize={data?.pageSize ?? 50}
         total={data?.total ?? 0}
         onPageChange={setPage}
+        sort={tableSort.sort}
+        onSortChange={tableSort.onSortChange}
         emptyText="No departments found."
       />
 
@@ -461,7 +468,8 @@ function TrainingTypesTab({ rights }: { rights: MasterRights }) {
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState<StatusFilter>('active');
 
-  const params = { page, pageSize: 50, includeInactive: statusWantsInactive(status) };
+  const tableSort = useServerSort(setPage);
+  const params = { page, pageSize: 50, includeInactive: statusWantsInactive(status), ...tableSort.sortParams };
   const { data, isLoading } = useQuery({ queryKey: ['training-types', params], queryFn: () => svc.master.listTrainingTypes(params) });
   const allRows = (data?.data ?? []) as unknown as TypeRow[];
   const rows = filterMasterRows(allRows, search, status);
@@ -494,10 +502,10 @@ function TrainingTypesTab({ rights }: { rights: MasterRights }) {
   }
 
   const columns: Column<TypeRow>[] = [
-    { key: 'displayName', header: 'Display Name' },
-    { key: 'description', header: 'Description', render: (r) => r.description || '—' },
-    { key: 'isBuiltIn', header: 'Built-in', render: (r) => r.isBuiltIn ? <Badge tone="APPROVED">Yes</Badge> : '—' },
-    { key: 'status', header: 'Status', render: (r) => <Badge tone={r.isActive ? 'APPROVED' : 'default'}>{r.isActive ? 'Active' : 'Inactive'}</Badge> },
+    { key: 'displayName', header: 'Display Name', sortKey: 'displayName' },
+    { key: 'description', header: 'Description', sortKey: 'description', render: (r) => r.description || '—' },
+    { key: 'isBuiltIn', header: 'Built-in', sortKey: 'isBuiltIn', render: (r) => r.isBuiltIn ? <Badge tone="APPROVED">Yes</Badge> : '—' },
+    { key: 'status', header: 'Status', sortKey: 'isActive', render: (r) => <Badge tone={r.isActive ? 'APPROVED' : 'default'}>{r.isActive ? 'Active' : 'Inactive'}</Badge> },
     {
       key: 'actions',
       header: 'Actions',
@@ -534,6 +542,8 @@ function TrainingTypesTab({ rights }: { rights: MasterRights }) {
         pageSize={data?.pageSize ?? 50}
         total={data?.total ?? 0}
         onPageChange={setPage}
+        sort={tableSort.sort}
+        onSortChange={tableSort.onSortChange}
         emptyText="No training types found."
       />
 
@@ -618,7 +628,8 @@ function DocumentTypesTab({ rights }: { rights: MasterRights }) {
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState<StatusFilter>('active');
 
-  const params = { page, pageSize: 50, includeInactive: statusWantsInactive(status) };
+  const tableSort = useServerSort(setPage);
+  const params = { page, pageSize: 50, includeInactive: statusWantsInactive(status), ...tableSort.sortParams };
   const { data, isLoading } = useQuery({ queryKey: ['document-types', params], queryFn: () => svc.master.listDocumentTypes(params) });
   const allRows = (data?.data ?? []) as unknown as TypeRow[];
   const rows = filterMasterRows(allRows, search, status);
@@ -651,9 +662,9 @@ function DocumentTypesTab({ rights }: { rights: MasterRights }) {
   }
 
   const columns: Column<TypeRow>[] = [
-    { key: 'displayName', header: 'Display Name' },
-    { key: 'description', header: 'Description', render: (r) => r.description || '—' },
-    { key: 'status', header: 'Status', render: (r) => <Badge tone={r.isActive ? 'APPROVED' : 'default'}>{r.isActive ? 'Active' : 'Inactive'}</Badge> },
+    { key: 'displayName', header: 'Display Name', sortKey: 'displayName' },
+    { key: 'description', header: 'Description', sortKey: 'description', render: (r) => r.description || '—' },
+    { key: 'status', header: 'Status', sortKey: 'isActive', render: (r) => <Badge tone={r.isActive ? 'APPROVED' : 'default'}>{r.isActive ? 'Active' : 'Inactive'}</Badge> },
     {
       key: 'actions',
       header: 'Actions',
@@ -690,6 +701,8 @@ function DocumentTypesTab({ rights }: { rights: MasterRights }) {
         pageSize={data?.pageSize ?? 50}
         total={data?.total ?? 0}
         onPageChange={setPage}
+        sort={tableSort.sort}
+        onSortChange={tableSort.onSortChange}
         emptyText="No document types found."
       />
 
@@ -774,7 +787,8 @@ function DesignationsTab({ rights }: { rights: MasterRights }) {
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState<StatusFilter>('active');
 
-  const params = { page, pageSize: 50, includeInactive: statusWantsInactive(status) };
+  const tableSort = useServerSort(setPage);
+  const params = { page, pageSize: 50, includeInactive: statusWantsInactive(status), ...tableSort.sortParams };
   const { data, isLoading } = useQuery({ queryKey: ['designations', params], queryFn: () => svc.master.listDesignations(params) });
   const allRows = (data?.data ?? []) as unknown as TypeRow[];
   const rows = filterMasterRows(allRows, search, status);
@@ -807,9 +821,9 @@ function DesignationsTab({ rights }: { rights: MasterRights }) {
   }
 
   const columns: Column<TypeRow>[] = [
-    { key: 'displayName', header: 'Display Name' },
-    { key: 'description', header: 'Description', render: (r) => r.description || '—' },
-    { key: 'status', header: 'Status', render: (r) => <Badge tone={r.isActive ? 'APPROVED' : 'default'}>{r.isActive ? 'Active' : 'Inactive'}</Badge> },
+    { key: 'displayName', header: 'Display Name', sortKey: 'displayName' },
+    { key: 'description', header: 'Description', sortKey: 'description', render: (r) => r.description || '—' },
+    { key: 'status', header: 'Status', sortKey: 'isActive', render: (r) => <Badge tone={r.isActive ? 'APPROVED' : 'default'}>{r.isActive ? 'Active' : 'Inactive'}</Badge> },
     {
       key: 'actions',
       header: 'Actions',
@@ -846,6 +860,8 @@ function DesignationsTab({ rights }: { rights: MasterRights }) {
         pageSize={data?.pageSize ?? 50}
         total={data?.total ?? 0}
         onPageChange={setPage}
+        sort={tableSort.sort}
+        onSortChange={tableSort.onSortChange}
         emptyText="No functional roles found."
       />
 

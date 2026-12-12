@@ -3,6 +3,7 @@ import { Prisma, DocStatus } from '@prisma/client';
 import DOMPurify from 'isomorphic-dompurify';
 import { createHash } from 'crypto';
 import { prisma } from '../config/prisma';
+import { listOrderBy } from '../utils/listSort';
 import { AppError } from '../utils/response';
 import { auditContext } from '../utils/auditContext';
 import { auditedTransaction } from '../middlewares/auditTrail.middleware';
@@ -141,7 +142,7 @@ export async function listJDs(
       where: filtered,
       skip: (q.page - 1) * q.pageSize,
       take: q.pageSize,
-      orderBy: { [q.sortBy || 'createdAt']: q.sortDir },
+      orderBy: listOrderBy(q, ['title', 'version', 'createdAt'], 'createdAt', 'desc'),
     }),
     prisma.jobDescription.count({ where: filtered }),
     Promise.all(['awaiting', 'acknowledged', 'returned', 'history'].map((filter) => prisma.jobDescription.count({ where: { AND: [where, workflowWhere(filter)] } }))),
@@ -762,7 +763,7 @@ export async function listTemplates(q: PaginationQuery) {
       where,
       skip: (q.page - 1) * q.pageSize,
       take: q.pageSize,
-      orderBy: { [q.sortBy || 'createdAt']: q.sortDir },
+      orderBy: listOrderBy(q, ['title', 'version', 'createdAt'], 'createdAt', 'desc'),
     }),
     prisma.jDTemplate.count({ where }),
   ]);

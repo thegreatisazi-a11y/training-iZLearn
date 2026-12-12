@@ -7,6 +7,7 @@ export * from './common';
 export * from './enums';
 export * from './exportNaming';
 export * from './auditLabels';
+export * from './auditDisplay';
 export * from './permissionCatalog';
 export * from './roleDefaults';
 export * from './notificationCatalog';

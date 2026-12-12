@@ -2,6 +2,7 @@ import { Request } from 'express';
 import type { ExportTable } from '../utils/exportTable';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../config/prisma';
+import { listOrderBy } from '../utils/listSort';
 import { AppError } from '../utils/response';
 import { auditContext } from '../utils/auditContext';
 import { generateTopicCode } from '../utils/certificateNumber';
@@ -71,7 +72,7 @@ export async function listTopics(q: PaginationQuery & { status?: string }, canMa
       where,
       skip: (q.page - 1) * q.pageSize,
       take: q.pageSize,
-      orderBy: { [q.sortBy || 'createdAt']: q.sortDir },
+      orderBy: listOrderBy(q, ['topicNumber', 'title', 'trainingType', 'durationMinutes', 'currentVersion', 'status'], 'createdAt', 'desc'),
     }),
     prisma.trainingTopic.count({ where }),
   ]);

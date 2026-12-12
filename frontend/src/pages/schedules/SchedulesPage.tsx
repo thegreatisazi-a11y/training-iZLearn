@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { PageHeader } from '@/components/common/PageHeader';
 import { ExportMenu } from '@/components/common/ExportMenu';
 import { printDocument, downloadDocumentPdf } from '@/lib/printDocument';
-import { DataTable, type Column } from '@/components/common/DataTable';
+import { DataTable, type Column, type TableSort } from '@/components/common/DataTable';
 import { MultiSelect } from '@/components/common/MultiSelect';
 import { ReasonForChangeDialog } from '@/components/common/ReasonForChangeDialog';
 import { Button } from '@/components/ui/button';
@@ -460,22 +460,23 @@ export default function SchedulesPage() {
   const qc = useQueryClient();
   const [page, setPage] = useState(1);
   const [tab, setTab] = useState('schedules');
+  const [tableSort, setTableSort] = useState<TableSort | null>(null);
   const [dialog, setDialog] = useState<'new' | 'ojt' | 'offline' | null>(null);
   const [cancelTarget, setCancelTarget] = useState<ScheduleRow | null>(null);
 
   const { data, isLoading } = useQuery({
-    queryKey: ['schedules', page],
-    queryFn: () => svc.schedules.list({ page, pageSize: 50 }),
+    queryKey: ['schedules', page, tableSort],
+    queryFn: () => svc.schedules.list({ page, pageSize: 50, sortBy: tableSort?.key, sortDir: tableSort?.direction }),
     enabled: tab === 'schedules',
   });
   const ojt = useQuery({
-    queryKey: ['ojt-records', page],
-    queryFn: () => svc.schedules.listOjt({ page, pageSize: 50 }),
+    queryKey: ['ojt-records', page, tableSort],
+    queryFn: () => svc.schedules.listOjt({ page, pageSize: 50, sortBy: tableSort?.key, sortDir: tableSort?.direction }),
     enabled: tab === 'ojt',
   });
   const offline = useQuery({
-    queryKey: ['offline-records', page],
-    queryFn: () => svc.schedules.listOffline({ page, pageSize: 50 }),
+    queryKey: ['offline-records', page, tableSort],
+    queryFn: () => svc.schedules.listOffline({ page, pageSize: 50, sortBy: tableSort?.key, sortDir: tableSort?.direction }),
     enabled: tab === 'offline',
   });
 
@@ -491,10 +492,10 @@ export default function SchedulesPage() {
   const columns: Column<ScheduleRow>[] = [
     { key: 'topic', header: 'Course', render: (r) => (r.topicNumber ? `${r.topicNumber} – ${r.topicTitle ?? ''}` : r.topicTitle ?? '—') },
     { key: 'trainer', header: 'Trainer', render: (r) => r.trainerName || '—' },
-    { key: 'scheduledDate', header: 'Scheduled', render: (r) => formatDateTime(r.scheduledDate) },
-    { key: 'trainingType', header: 'Type', render: (r) => (r.trainingType ? r.trainingType.replace(/_/g, ' ') : '—') },
-    { key: 'venue', header: 'Venue', render: (r) => r.venue || '—' },
-    { key: 'status', header: 'Status', render: (r) => <Badge tone={r.status}>{r.status.replace(/_/g, ' ')}</Badge> },
+    { key: 'scheduledDate', header: 'Scheduled', sortKey: 'scheduledDate', render: (r) => formatDateTime(r.scheduledDate) },
+    { key: 'trainingType', header: 'Type', sortKey: 'trainingType', render: (r) => (r.trainingType ? r.trainingType.replace(/_/g, ' ') : '—') },
+    { key: 'venue', header: 'Venue', sortKey: 'venue', render: (r) => r.venue || '—' },
+    { key: 'status', header: 'Status', sortKey: 'status', render: (r) => <Badge tone={r.status}>{r.status.replace(/_/g, ' ')}</Badge> },
     {
       key: 'actions',
       header: '',
@@ -520,17 +521,17 @@ export default function SchedulesPage() {
     { key: 'topic', header: 'Course', render: topicCell },
     { key: 'trainee', header: 'Trainee', render: (r) => r.userFullName ?? '—' },
     { key: 'evaluator', header: 'Evaluator', render: (r) => r.evaluatorName ?? '—' },
-    { key: 'date', header: 'Date', render: (r) => formatDate(r.evaluationDate) },
-    { key: 'score', header: 'Score', render: (r) => `${r.evaluationScore}%` },
+    { key: 'date', header: 'Date', sortKey: 'evaluationDate', render: (r) => formatDate(r.evaluationDate) },
+    { key: 'score', header: 'Score', sortKey: 'evaluationScore', render: (r) => `${r.evaluationScore}%` },
     { key: 'content', header: 'Content', render: (r) => (r.content ? <span className="line-clamp-2 max-w-xs whitespace-pre-wrap text-slate-600">{r.content}</span> : '—') },
     { key: 'status', header: 'Status', render: () => <Badge tone="COMPLETED">Completed</Badge> },
   ];
   const offlineColumns: Column<OfflineRow>[] = [
     { key: 'topic', header: 'Course', render: topicCell },
-    { key: 'trainer', header: 'Trainer', render: (r) => r.trainerName },
-    { key: 'venue', header: 'Venue', render: (r) => r.venue || '—' },
-    { key: 'date', header: 'Date', render: (r) => formatDate(r.trainingDate) },
-    { key: 'duration', header: 'Duration', render: (r) => `${r.durationMinutes} min` },
+    { key: 'trainer', header: 'Trainer', sortKey: 'trainerName', render: (r) => r.trainerName },
+    { key: 'venue', header: 'Venue', sortKey: 'venue', render: (r) => r.venue || '—' },
+    { key: 'date', header: 'Date', sortKey: 'trainingDate', render: (r) => formatDate(r.trainingDate) },
+    { key: 'duration', header: 'Duration', sortKey: 'durationMinutes', render: (r) => `${r.durationMinutes} min` },
     { key: 'trainees', header: 'Trainees', render: (r) => String(r.traineeIds?.length ?? 0) },
     { key: 'status', header: 'Status', render: () => <Badge tone="COMPLETED">Completed</Badge> },
   ];
@@ -576,7 +577,7 @@ export default function SchedulesPage() {
           { key: 'offline', label: 'Offline Records' },
         ]}
         value={tab}
-        onChange={(t) => { setTab(t); setPage(1); }}
+        onChange={(t) => { setTab(t); setPage(1); setTableSort(null); }}
       />
 
       <div className="mt-4">
@@ -589,6 +590,8 @@ export default function SchedulesPage() {
             pageSize={data?.pageSize ?? 50}
             total={data?.total ?? 0}
             onPageChange={setPage}
+            sort={tableSort}
+            onSortChange={(next) => { setTableSort(next); setPage(1); }}
             emptyText="No schedules yet."
           />
         )}
@@ -601,6 +604,8 @@ export default function SchedulesPage() {
             pageSize={ojt.data?.pageSize ?? 50}
             total={ojt.data?.total ?? 0}
             onPageChange={setPage}
+            sort={tableSort}
+            onSortChange={(next) => { setTableSort(next); setPage(1); }}
             emptyText="No OJT records yet."
           />
         )}
@@ -613,6 +618,8 @@ export default function SchedulesPage() {
             pageSize={offline.data?.pageSize ?? 50}
             total={offline.data?.total ?? 0}
             onPageChange={setPage}
+            sort={tableSort}
+            onSortChange={(next) => { setTableSort(next); setPage(1); }}
             emptyText="No offline records yet."
           />
         )}

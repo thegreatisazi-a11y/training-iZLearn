@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../config/prisma';
+import { listOrderBy } from '../utils/listSort';
 import { AppError } from '../utils/response';
 import type { CreateDepartmentInput, UpdateDepartmentInput, PaginationQuery } from '@izlearn/shared';
 
@@ -19,7 +20,7 @@ export async function listDepartments(q: PaginationQuery) {
       where,
       skip: (q.page - 1) * q.pageSize,
       take: q.pageSize,
-      orderBy: { [q.sortBy || 'name']: q.sortDir },
+      orderBy: listOrderBy(q, ['name', 'isActive'], 'name', 'asc'),
     }),
     prisma.department.count({ where }),
   ]);

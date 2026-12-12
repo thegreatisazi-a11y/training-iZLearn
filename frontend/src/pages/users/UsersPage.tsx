@@ -6,7 +6,7 @@ import { UserPlus, Upload, ClipboardList } from 'lucide-react';
 import { ExportMenu } from '@/components/common/ExportMenu';
 import { userType as userTypeEnum } from '@izlearn/shared';
 import { PageHeader } from '@/components/common/PageHeader';
-import { DataTable, type Column } from '@/components/common/DataTable';
+import { DataTable, type Column, type TableSort } from '@/components/common/DataTable';
 import { ESignatureModal, type ESignaturePayload } from '@/components/common/ESignatureModal';
 import { MultiSelect } from '@/components/common/MultiSelect';
 import { SearchableSelect, type SearchOption } from '@/components/common/SearchableSelect';
@@ -205,6 +205,7 @@ export default function UsersPage() {
   const canOpenEdit = canEdit || canAssign || canApprove;
 
   const [page, setPage] = useState(1);
+  const [tableSort, setTableSort] = useState<TableSort>({ key: 'fullName', direction: 'asc' });
   const [search, setSearch] = useState('');
   // CR-12: Active / Inactive / All filter (drives the API includeInactive flag).
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('active');
@@ -246,7 +247,7 @@ export default function UsersPage() {
   const deptOpts = opt(org.data?.departments);
 
   const includeInactive = statusFilter !== 'active';
-  const params = { page, pageSize: 50, search: search || undefined, includeInactive, isActive: statusFilter === 'all' ? undefined : statusFilter === 'active', departmentId: departmentId || undefined };
+  const params = { page, pageSize: 50, search: search || undefined, includeInactive, isActive: statusFilter === 'all' ? undefined : statusFilter === 'active', departmentId: departmentId || undefined, sortBy: tableSort.key, sortDir: tableSort.direction };
   const { data, isLoading } = useQuery({ queryKey: ['users', params], queryFn: () => svc.users.list(params) });
 
   const rawRows = (data?.data ?? []) as unknown as UserRow[];
@@ -398,10 +399,10 @@ export default function UsersPage() {
   }
 
   const columns: Column<UserRow>[] = [
-    { key: 'fullName', header: 'Full Name' },
-    { key: 'employeeId', header: 'Employee ID' },
-    { key: 'windowsUsername', header: 'Username' },
-    { key: 'userType', header: 'Type' },
+    { key: 'fullName', header: 'Full Name', sortKey: 'fullName' },
+    { key: 'employeeId', header: 'Employee ID', sortKey: 'employeeId' },
+    { key: 'windowsUsername', header: 'Username', sortKey: 'windowsUsername' },
+    { key: 'userType', header: 'Type', sortKey: 'userType' },
     {
       key: 'roles',
       header: 'Roles',
@@ -410,6 +411,7 @@ export default function UsersPage() {
     {
       key: 'status',
       header: 'Status',
+      sortKey: 'isActive',
       render: (r) => <Badge tone={r.isActive ? 'APPROVED' : 'default'}>{r.isActive ? 'Active' : 'Inactive'}</Badge>,
     },
     {
@@ -536,6 +538,8 @@ export default function UsersPage() {
         pageSize={data?.pageSize ?? 50}
         total={data?.total ?? 0}
         onPageChange={setPage}
+        sort={tableSort}
+        onSortChange={(next) => { setTableSort(next); setPage(1); }}
         emptyText="No users found."
       />
 

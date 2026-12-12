@@ -5,7 +5,7 @@ import { useOnEscape } from '@/hooks/useOnEscape';
 import { ChevronRight, UserPlus, KeyRound, Pencil, UserX } from 'lucide-react';
 import { userType as userTypeEnum } from '@izlearn/shared';
 import { PageHeader } from '@/components/common/PageHeader';
-import { DataTable, type Column } from '@/components/common/DataTable';
+import { DataTable, type Column, type TableSort } from '@/components/common/DataTable';
 import { MultiSelect } from '@/components/common/MultiSelect';
 import { ESignatureModal, type ESignaturePayload } from '@/components/common/ESignatureModal';
 import { Badge } from '@/components/ui/badge';
@@ -250,6 +250,8 @@ export default function MyTeamPage() {
   // the button showed for everyone; the API now refuses it without the toggle.
   const canResetMember = teamPerms.reset_password === true;
   const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [tableSort, setTableSort] = useState<TableSort>({ key: 'fullName', direction: 'asc' });
   const [addOpen, setAddOpen] = useState(false);
   const [editTarget, setEditTarget] = useState<TeamMember | null>(null);
   const [deactivateTarget, setDeactivateTarget] = useState<TeamMember | null>(null);
@@ -259,8 +261,8 @@ export default function MyTeamPage() {
   useOnEscape(!!resetResult, () => setResetResult(null));
 
   const { data, isLoading } = useQuery({
-    queryKey: ['my-team', search],
-    queryFn: () => svc.users.team({ pageSize: 200, search: search || undefined }),
+    queryKey: ['my-team', search, page, tableSort],
+    queryFn: () => svc.users.team({ page, pageSize: 50, search: search || undefined, sortBy: tableSort.key, sortDir: tableSort.direction }),
   });
 
   const rows = (data?.data ?? []) as unknown as TeamMember[];
@@ -302,6 +304,7 @@ export default function MyTeamPage() {
     {
       key: 'name',
       header: 'Team Member',
+      sortKey: 'fullName',
       render: (r) => (
         <button className="text-left hover:underline" onClick={() => navigate(`/team/${r.id}`)}>
           <div className="font-medium text-primary">{r.fullName} {!r.isActive && <span className="text-xs text-slate-400">(inactive)</span>}</div>
@@ -386,9 +389,9 @@ export default function MyTeamPage() {
         }
       />
       <div className="mb-4">
-        <Input className="max-w-xs" placeholder="Search name or employee ID…" value={search} onChange={(e) => setSearch(e.target.value)} />
+        <Input className="max-w-xs" placeholder="Search name or employee ID…" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
       </div>
-      <DataTable columns={columns} rows={rows} loading={isLoading} emptyText="You have no direct reportees yet." />
+      <DataTable columns={columns} rows={rows} loading={isLoading} page={data?.page ?? page} pageSize={data?.pageSize ?? 50} total={data?.total ?? 0} onPageChange={setPage} sort={tableSort} onSortChange={(next) => { setTableSort(next); setPage(1); }} emptyText="You have no direct reportees yet." />
 
       {me && <AddTeamMemberDialog open={addOpen} onClose={() => setAddOpen(false)} supervisorId={me.id} />}
 

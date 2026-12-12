@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../config/prisma';
+import { listOrderBy } from '../utils/listSort';
 import { AppError } from '../utils/response';
 import type {
   CreateFeedbackFormInput,
@@ -16,7 +17,7 @@ export async function listForms(q: PaginationQuery & { topicId?: string }) {
     ...(q.topicId ? { topicId: q.topicId } : {}),
   };
   const [data, total] = await Promise.all([
-    prisma.feedbackForm.findMany({ where, skip: (q.page - 1) * q.pageSize, take: q.pageSize, orderBy: { createdAt: 'desc' } }),
+    prisma.feedbackForm.findMany({ where, skip: (q.page - 1) * q.pageSize, take: q.pageSize, orderBy: listOrderBy(q, ['title', 'isActive', 'createdAt'], 'createdAt', 'desc') }),
     prisma.feedbackForm.count({ where }),
   ]);
   // MongoDB has no relational join, so resolve each form's course name (and number)

@@ -8,6 +8,10 @@ import {
   CopyObjectCommand,
   DeleteObjectCommand,
   HeadObjectCommand,
+  CreateMultipartUploadCommand,
+  UploadPartCommand,
+  CompleteMultipartUploadCommand,
+  AbortMultipartUploadCommand,
 } from '@aws-sdk/client-s3';
 import { prisma } from '../config/prisma';
 import { env } from '../config/env';
@@ -87,6 +91,48 @@ export async function putBuffer(key: string, body: Buffer, contentType?: string)
   }
 }
 
+/** Files up to this size go to R2 in one PUT; larger ones are uploaded in parts. */
+const R2_PART_BYTES = 16 * 1024 * 1024;
+/** S3/R2 allow at most 10,000 parts, so very large files get proportionally bigger parts. */
+const R2_MAX_PARTS = 10_000;
+
+/**
+ * Upload a file on disk to R2 without holding it in memory. A long training video can be
+ * several GB: Node refuses to read a file over 2 GB into one Buffer, and a single PUT is
+ * capped at 5 GB, so anything over one part is sent as a multipart upload, one part at a time.
+ */
+async function putFileToR2(key: string, sourcePath: string, contentType?: string): Promise<void> {
+  const size = fs.statSync(sourcePath).size;
+  if (size <= R2_PART_BYTES) {
+    await client().send(new PutObjectCommand({
+      Bucket: env.r2.bucket, Key: key, Body: fs.readFileSync(sourcePath), ContentType: contentType,
+    }));
+    return;
+  }
+  const partBytes = Math.max(R2_PART_BYTES, Math.ceil(size / R2_MAX_PARTS));
+  const { UploadId } = await client().send(new CreateMultipartUploadCommand({ Bucket: env.r2.bucket, Key: key, ContentType: contentType }));
+  if (!UploadId) throw new Error(`R2 did not start a multipart upload for ${key}`);
+  const fd = fs.openSync(sourcePath, 'r');
+  try {
+    const parts: { ETag?: string; PartNumber: number }[] = [];
+    const buffer = Buffer.alloc(partBytes);
+    for (let offset = 0, partNumber = 1; offset < size; offset += partBytes, partNumber += 1) {
+      const length = fs.readSync(fd, buffer, 0, Math.min(partBytes, size - offset), offset);
+      // Each part is awaited before the buffer is refilled, so one buffer is enough.
+      const { ETag } = await client().send(new UploadPartCommand({
+        Bucket: env.r2.bucket, Key: key, UploadId, PartNumber: partNumber, Body: buffer.subarray(0, length), ContentLength: length,
+      }));
+      parts.push({ ETag, PartNumber: partNumber });
+    }
+    await client().send(new CompleteMultipartUploadCommand({ Bucket: env.r2.bucket, Key: key, UploadId, MultipartUpload: { Parts: parts } }));
+  } catch (err) {
+    await client().send(new AbortMultipartUploadCommand({ Bucket: env.r2.bucket, Key: key, UploadId })).catch(() => undefined);
+    throw err;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /** Move a file already on disk (a multer temp file) into storage under `key`. */
 export async function putFile(key: string, sourcePath: string, contentType?: string): Promise<void> {
   if (driver() === 'local') {
@@ -99,17 +145,29 @@ export async function putFile(key: string, sourcePath: string, contentType?: str
       // (e.g. the container's own fs vs. a mounted Docker volume), so rename cannot
       // move across devices. Fall back to copy + delete, which works anywhere.
       if ((err as NodeJS.ErrnoException).code === 'EXDEV') {
-        fs.copyFileSync(sourcePath, p);
-        fs.unlinkSync(sourcePath);
+        // Asynchronous, so copying a multi-GB video does not stall every other request.
+        await fs.promises.copyFile(sourcePath, p);
+        await fs.promises.unlink(sourcePath);
       } else {
         throw err;
       }
     }
     return;
   }
-  const buf = fs.readFileSync(sourcePath);
   try {
-    await putBuffer(key, buf, contentType);
+    if (driver() === 'r2') {
+      await putFileToR2(key, sourcePath, contentType);
+      return;
+    }
+    // Mongo keeps a file in one document: check the size before reading the file, so a
+    // multi-GB video gets the clear limit message instead of a failed read.
+    const size = fs.statSync(sourcePath).size;
+    if (size > MONGO_MAX_BYTES) {
+      throw new Error(
+        `File is too large for MongoDB storage (${(size / 1024 / 1024).toFixed(1)} MB > 15 MB limit). Use a smaller file or configure Cloudflare R2.`,
+      );
+    }
+    await putBuffer(key, fs.readFileSync(sourcePath), contentType);
   } finally {
     fs.unlink(sourcePath, () => undefined); // best-effort temp cleanup
   }
@@ -144,6 +202,65 @@ export async function getStream(key: string): Promise<Readable> {
       return Readable.from(await getBuffer(key));
     default:
       return fs.createReadStream(localPath(key));
+  }
+}
+
+/**
+ * Mongo stores a file as one document, so a byte range still means reading the whole blob.
+ * A player issues a new range request on every seek; keep the last few videos briefly so a
+ * seek does not fetch the entire file from the database again.
+ */
+const RANGE_CACHE_MAX = 3;
+const RANGE_CACHE_MS = 2 * 60 * 1000;
+const rangeCache = new Map<string, { data: Buffer; at: number }>();
+async function cachedMongoBlob(key: string): Promise<Buffer> {
+  const now = Date.now();
+  for (const [k, v] of rangeCache) if (now - v.at > RANGE_CACHE_MS) rangeCache.delete(k);
+  const hit = rangeCache.get(key);
+  if (hit) {
+    rangeCache.delete(key);
+    rangeCache.set(key, { data: hit.data, at: now });
+    return hit.data;
+  }
+  const blob = await prisma.fileBlob.findUnique({ where: { key }, select: { data: true } });
+  if (!blob) throw new Error(`File not found in storage: ${key}`);
+  const data = Buffer.from(blob.data);
+  rangeCache.set(key, { data, at: now });
+  while (rangeCache.size > RANGE_CACHE_MAX) rangeCache.delete(rangeCache.keys().next().value as string);
+  return data;
+}
+
+/** Size and partial reads for browser media requests. Local files are never buffered whole. */
+export async function getObjectSize(key: string): Promise<number> {
+  switch (driver()) {
+    case 'r2': {
+      const result = await client().send(new HeadObjectCommand({ Bucket: env.r2.bucket, Key: key }));
+      if (result.ContentLength === undefined) throw new Error(`Missing object size: ${key}`);
+      return result.ContentLength;
+    }
+    case 'mongo': {
+      const blob = await prisma.fileBlob.findUnique({ where: { key }, select: { size: true } });
+      if (!blob) throw new Error(`File not found in storage: ${key}`);
+      return blob.size;
+    }
+    default:
+      return fs.statSync(localPath(key)).size;
+  }
+}
+
+export async function getRangeStream(key: string, start: number, end: number): Promise<Readable> {
+  switch (driver()) {
+    case 'r2': {
+      const result = await client().send(new GetObjectCommand({
+        Bucket: env.r2.bucket, Key: key, Range: `bytes=${start}-${end}`,
+      }));
+      if (!result.Body) throw new Error(`File not found in storage: ${key}`);
+      return result.Body as Readable;
+    }
+    case 'mongo':
+      return Readable.from((await cachedMongoBlob(key)).subarray(start, end + 1));
+    default:
+      return fs.createReadStream(localPath(key), { start, end });
   }
 }
 

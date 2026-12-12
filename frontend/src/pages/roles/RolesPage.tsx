@@ -18,6 +18,7 @@ import { apiError } from '@/lib/axios';
 import { printDocument, downloadDocumentPdf } from '@/lib/printDocument';
 import { ExportMenu } from '@/components/common/ExportMenu';
 import { svc } from '@/services';
+import { useServerSort } from '@/hooks/useServerSort';
 
 type PermMatrix = Record<string, Record<string, boolean>>;
 
@@ -297,7 +298,8 @@ export default function RolesPage() {
     | { kind: 'saveDefault' | 'restoreDefault'; id: string; reason: string };
   const [signState, setSignState] = useState<SignState | null>(null);
 
-  const params = { page, pageSize: 50, search: search || undefined, includeInactive: statusFilter !== 'active' };
+  const tableSort = useServerSort(setPage);
+  const params = { page, pageSize: 50, search: search || undefined, includeInactive: statusFilter !== 'active', ...tableSort.sortParams };
   const { data, isLoading } = useQuery({ queryKey: ['roles', params], queryFn: () => svc.roles.list(params) });
 
   const createMutation = useMutation({
@@ -402,6 +404,7 @@ export default function RolesPage() {
     {
       key: 'roleName',
       header: 'Role',
+      sortKey: 'roleName',
       render: (r) => (
         <span className="flex items-center gap-2">
           {r.roleName}
@@ -413,8 +416,8 @@ export default function RolesPage() {
         </span>
       ),
     },
-    { key: 'description', header: 'Description' },
-    { key: 'status', header: 'Status', render: (r) => <Badge tone={r.isActive ? 'APPROVED' : 'default'}>{r.isActive ? 'Active' : 'Inactive'}</Badge> },
+    { key: 'description', header: 'Description', sortKey: 'description' },
+    { key: 'status', header: 'Status', sortKey: 'isActive', render: (r) => <Badge tone={r.isActive ? 'APPROVED' : 'default'}>{r.isActive ? 'Active' : 'Inactive'}</Badge> },
     {
       key: 'actions',
       header: 'Actions',
@@ -487,6 +490,8 @@ export default function RolesPage() {
         pageSize={data?.pageSize ?? 50}
         total={statusFilter === 'inactive' ? rows.length : data?.total ?? 0}
         onPageChange={setPage}
+        sort={tableSort.sort}
+        onSortChange={tableSort.onSortChange}
         emptyText="No roles found."
       />
 

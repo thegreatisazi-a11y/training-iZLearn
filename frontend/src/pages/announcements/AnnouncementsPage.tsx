@@ -19,6 +19,7 @@ import { toast } from '@/store/uiStore';
 import { apiError } from '@/lib/axios';
 import { formatDate, toDateInput } from '@/lib/format';
 import { svc } from '@/services';
+import { useServerSort } from '@/hooks/useServerSort';
 
 interface Announcement {
   id: string;
@@ -54,7 +55,8 @@ export default function AnnouncementsPage() {
   const feed = useQuery({ queryKey: ['announcements', 'feed'], queryFn: () => svc.announcements.feed() });
 
   // Managers see active AND inactive announcements (so deactivated ones can be reactivated).
-  const params = { page, pageSize: 50, includeInactive: true, search: search || undefined };
+  const tableSort = useServerSort(setPage);
+  const params = { page, pageSize: 50, includeInactive: true, search: search || undefined, ...tableSort.sortParams };
   const manage = useQuery({
     queryKey: ['announcements', params],
     queryFn: () => svc.announcements.list(params),
@@ -137,9 +139,9 @@ export default function AnnouncementsPage() {
   }
 
   const columns: Column<Announcement>[] = [
-    { key: 'title', header: 'Title' },
-    { key: 'expiresAt', header: 'Expires', render: (r) => formatDate(r.expiresAt) },
-    { key: 'status', header: 'Status', render: (r) => <Badge tone={r.isActive ? 'APPROVED' : 'default'}>{r.isActive ? 'Active' : 'Inactive'}</Badge> },
+    { key: 'title', header: 'Title', sortKey: 'title' },
+    { key: 'expiresAt', header: 'Expires', sortKey: 'expiresAt', render: (r) => formatDate(r.expiresAt) },
+    { key: 'status', header: 'Status', sortKey: 'isActive', render: (r) => <Badge tone={r.isActive ? 'APPROVED' : 'default'}>{r.isActive ? 'Active' : 'Inactive'}</Badge> },
     {
       key: 'actions',
       header: 'Actions',
@@ -217,6 +219,8 @@ export default function AnnouncementsPage() {
             pageSize={manage.data?.pageSize ?? 50}
             total={manage.data?.total ?? 0}
             onPageChange={setPage}
+            sort={tableSort.sort}
+            onSortChange={tableSort.onSortChange}
             emptyText="No announcements yet."
           />
         </section>

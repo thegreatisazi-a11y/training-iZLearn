@@ -15,6 +15,7 @@ import { PageLoader } from '@/components/ui/spinner';
 import { EmptyState } from '@/components/common/EmptyState';
 import { useAuthStore } from '@/store/authStore';
 import { svc } from '@/services';
+import { useServerSort } from '@/hooks/useServerSort';
 import { apiError } from '@/lib/axios';
 import { toast } from '@/store/uiStore';
 
@@ -306,13 +307,14 @@ export default function FeedbackPage() {
   const [submitForm, setSubmitForm] = useState<FeedbackForm | null>(null);
   const [analysisId, setAnalysisId] = useState<string | null>(null);
 
+  const tableSort = useServerSort(setPage);
   const { data, isLoading } = useQuery({
-    queryKey: ['feedback', 'forms', page],
-    queryFn: () => svc.feedback.listForms({ page, pageSize: 50 }),
+    queryKey: ['feedback', 'forms', page, tableSort.sort],
+    queryFn: () => svc.feedback.listForms({ page, pageSize: 50, ...tableSort.sortParams }),
   });
 
   const columns: Column<FeedbackForm>[] = [
-    { key: 'title', header: 'Title' },
+    { key: 'title', header: 'Title', sortKey: 'title' },
     { key: 'topic', header: 'Course', render: (r) => r.topicTitle ?? r.topicId },
     { key: 'questions', header: 'Questions', render: (r) => String(r.questions?.length ?? 0) },
     {
@@ -363,6 +365,8 @@ export default function FeedbackPage() {
           pageSize={data?.pageSize ?? 50}
           total={data?.total ?? 0}
           onPageChange={setPage}
+          sort={tableSort.sort}
+          onSortChange={tableSort.onSortChange}
         />
       )}
 

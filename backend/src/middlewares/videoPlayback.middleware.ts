@@ -6,9 +6,20 @@ import { auditContext } from '../utils/auditContext';
 import { AppError, asyncHandler } from '../utils/response';
 import { verifyVideoTicket, videoCookieName } from '../utils/videoPlayback';
 
-/** Native video requests cannot send the Axios bearer header; use a scoped HttpOnly ticket. */
+/**
+ * The ticket for this material: the scoped HttpOnly cookie when the site and API share an
+ * origin, otherwise the `t` query parameter (a cross-origin player cannot send the cookie).
+ * Either way it is bound to one material, one user, one session and the active role.
+ */
+export function playbackTicketFrom(req: Pick<Request, 'cookies' | 'query' | 'params'>): string | undefined {
+  const cookie = req.cookies?.[videoCookieName(req.params.id)];
+  if (typeof cookie === 'string' && cookie) return cookie;
+  return typeof req.query?.t === 'string' && req.query.t ? req.query.t : undefined;
+}
+
+/** Native video requests cannot send the Axios bearer header; use a scoped playback ticket. */
 export const authenticateVideoPlayback = asyncHandler(async (req: Request, _res: Response, next: NextFunction) => {
-  const token = req.cookies?.[videoCookieName(req.params.id)];
+  const token = playbackTicketFrom(req);
   if (typeof token !== 'string') throw AppError.unauthorized('Video access has expired. Reload the material.');
   let userId: string;
   let sessionId: string;

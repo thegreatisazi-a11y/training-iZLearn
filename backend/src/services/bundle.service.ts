@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import type { ExportTable } from '../utils/exportTable';
 import { prisma } from '../config/prisma';
+import { listOrderBy } from '../utils/listSort';
 import { formatDateIso } from '../utils/dateUtils';
 import { AppError } from '../utils/response';
 import type { Request } from 'express';
@@ -60,7 +61,7 @@ export async function listBundles(q: PaginationQuery) {
       where,
       skip: (q.page - 1) * q.pageSize,
       take: q.pageSize,
-      orderBy: { [q.sortBy || 'createdAt']: q.sortDir },
+      orderBy: listOrderBy(q, ['name', 'isActive', 'createdAt'], 'createdAt', 'desc'),
     }),
     prisma.topicBundle.count({ where }),
   ]);

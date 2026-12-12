@@ -23,6 +23,7 @@ import { toast } from '@/store/uiStore';
 import { apiError } from '@/lib/axios';
 import { formatDate, formatDateTime } from '@/lib/format';
 import { svc } from '@/services';
+import { useServerSort } from '@/hooks/useServerSort';
 import { JD_WORKFLOW_LABELS, jdWorkflowStatus, type JdWorkflowStatus } from '@izlearn/shared';
 
 interface JD {
@@ -115,9 +116,10 @@ export default function JDPage() {
   const deptName = new Map((lookups?.departments ?? []).map((d) => [d.id, d.name]));
 
   // JD-6: filter by lifecycle state on the SERVER so pagination and totals are correct.
+  const tableSort = useServerSort(setPage);
   const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: ['jds', { page, search, workflowFilter }],
-    queryFn: () => svc.jds.list({ page, search: search || undefined, status: workflowFilter }),
+    queryKey: ['jds', { page, search, workflowFilter, sort: tableSort.sort }],
+    queryFn: () => svc.jds.list({ page, search: search || undefined, status: workflowFilter, ...tableSort.sortParams }),
   });
   const counts = (data as unknown as { counts?: Record<string, number> })?.counts;
   const workflow = (jd: JD) => jd.workflowStatus ?? jdWorkflowStatus(jd);
@@ -254,7 +256,7 @@ export default function JDPage() {
         </button>
       ),
     },
-    { key: 'version', header: 'Version', render: (r) => `v${r.version}` },
+    { key: 'version', header: 'Version', sortKey: 'version', render: (r) => `v${r.version}` },
     { key: 'workflowStatus', header: 'Workflow Status', render: workflowBadge },
     { key: 'assignedByName', header: 'Assigned By', render: (r) => r.assignedByName ?? r.approvedByName ?? '—' },
     {
@@ -302,10 +304,10 @@ export default function JDPage() {
   ];
 
   const templateColumns: Column<JDTemplate>[] = [
-    { key: 'title', header: 'Title', render: (r) => <span className="font-medium text-slate-800">{r.title}</span> },
-    { key: 'version', header: 'Version', render: (r) => `v${r.version ?? 1}` },
-    { key: 'functionalRole', header: 'Functional Role', render: (r) => r.functionalRoleName ?? (r.functionalRoleId ? frName.get(r.functionalRoleId) ?? '—' : '—') },
-    { key: 'departmentName', header: 'Department', render: (r) => r.departmentName ?? (r.departmentId ? deptName.get(r.departmentId) ?? '—' : 'Any') },
+    { key: 'title', header: 'Title', sortKey: 'title', render: (r) => <span className="font-medium text-slate-800">{r.title}</span> },
+    { key: 'version', header: 'Version', sortKey: 'version', render: (r) => `v${r.version ?? 1}` },
+    { key: 'functionalRole', header: 'Functional Role', sortKey: 'functionalRole', sortValue: (r) => r.functionalRoleName ?? (r.functionalRoleId ? frName.get(r.functionalRoleId) : undefined), render: (r) => r.functionalRoleName ?? (r.functionalRoleId ? frName.get(r.functionalRoleId) ?? '—' : '—') },
+    { key: 'departmentName', header: 'Department', sortKey: 'departmentName', sortValue: (r) => r.departmentName ?? (r.departmentId ? deptName.get(r.departmentId) : 'Any'), render: (r) => r.departmentName ?? (r.departmentId ? deptName.get(r.departmentId) ?? '—' : 'Any') },
     {
       key: 'actions',
       header: '',
@@ -391,6 +393,8 @@ export default function JDPage() {
             pageSize={data?.pageSize}
             total={data?.total}
             onPageChange={setPage}
+            sort={tableSort.sort}
+            onSortChange={tableSort.onSortChange}
             emptyText="No job descriptions found."
           />
         </>

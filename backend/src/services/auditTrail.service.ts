@@ -97,16 +97,22 @@ function auditWhere(filters: AuditQueryFilters): Prisma.AuditTrailWhereInput {
 export async function* iterateAuditTrail(filters: AuditQueryFilters) {
   const where = auditWhere(filters);
   const search = filters.search?.trim();
-  const names: AuditSearchNames = { user: new Map(), department: new Map(), location: new Map() };
+  const names: AuditSearchNames = { user: new Map(), department: new Map(), location: new Map(), role: new Map(), topic: new Map(), functionalRole: new Map() };
   if (search) {
-    const [users, departments, locations] = await Promise.all([
+    const [users, departments, locations, roles, topics, functionalRoles] = await Promise.all([
       prisma.user.findMany({ select: { id: true, fullName: true } }),
       prisma.department.findMany({ select: { id: true, name: true } }),
       prisma.location.findMany({ select: { id: true, name: true } }),
+      prisma.role.findMany({ select: { id: true, roleName: true } }),
+      prisma.trainingTopic.findMany({ select: { id: true, topicNumber: true, topicCode: true, title: true } }),
+      prisma.designationMaster.findMany({ select: { id: true, displayName: true } }),
     ]);
     for (const u of users) names.user.set(u.id, u.fullName);
     for (const d of departments) names.department.set(d.id, d.name);
     for (const l of locations) names.location.set(l.id, l.name);
+    for (const r of roles) names.role!.set(r.id, r.roleName);
+    for (const t of topics) names.topic!.set(t.id, [t.topicNumber || t.topicCode, t.title].filter(Boolean).join(' – '));
+    for (const r of functionalRoles) names.functionalRole!.set(r.id, r.displayName);
   }
   let cursor: string | undefined;
   const batchSize = 200;
@@ -128,9 +134,10 @@ export async function* iterateAuditTrail(filters: AuditQueryFilters) {
 /**
  * CR-AU1: the "Record" column must show a human-readable name, never a raw id. Resolve
  * each audited record's id → a label appropriate to its entity type, in batched queries.
- * Unknown types (or deleted records) fall back to the id on the client.
+ * If a record was deleted, recover its label from the immutable audit snapshot
+ * where possible. The presentation layer never falls back to a raw id.
  */
-async function enrichEntityLabels<T extends { entityType: string; entityId: string | null }>(rows: T[]): Promise<(T & { entityLabel: string | null })[]> {
+async function enrichEntityLabels<T extends { entityType: string; entityId: string | null; oldValue?: unknown; newValue?: unknown }>(rows: T[]): Promise<(T & { entityLabel: string | null })[]> {
   const idsByType = new Map<string, Set<string>>();
   for (const r of rows) {
     if (!r.entityId) continue;
@@ -191,12 +198,13 @@ async function enrichEntityLabels<T extends { entityType: string; entityId: stri
     allUserIds.size ? prisma.user.findMany({ where: { id: { in: [...allUserIds] } }, select: { id: true, fullName: true, employeeId: true } }) : [],
     allTopicIds.size ? prisma.trainingTopic.findMany({ where: { id: { in: [...allTopicIds] } }, select: { id: true, title: true, topicNumber: true, topicCode: true } }) : [],
   ]);
-  const userLabel = new Map(users.map((u) => [u.id, `${u.fullName} (${u.employeeId})`]));
+  const userLabel = new Map(users.map((u) => [u.id, u.employeeId ? `${u.fullName} (${u.employeeId})` : u.fullName]));
   const topicLabel = new Map(topics.map((t) => [t.id, `${t.topicNumber ?? t.topicCode} – ${t.title}`]));
 
   // Simple, single-field label types.
   const simple: Array<[string, () => Promise<Array<{ id: string; label: string }>>]> = [
     ['User', async () => users.filter((u) => idsByType.get('User')?.has(u.id)).map((u) => ({ id: u.id, label: userLabel.get(u.id)! }))],
+    ['UserCreationRequest', async () => (await prisma.userCreationRequest.findMany({ where: { id: { in: idsOf('UserCreationRequest') } }, select: { id: true, fullName: true, employeeId: true } })).map((r) => ({ id: r.id, label: r.employeeId ? `${r.fullName} (${r.employeeId})` : r.fullName }))],
     ['TrainingTopic', async () => topics.filter((t) => idsByType.get('TrainingTopic')?.has(t.id)).map((t) => ({ id: t.id, label: topicLabel.get(t.id)! }))],
     ['Role', async () => (await prisma.role.findMany({ where: { id: { in: idsOf('Role') } }, select: { id: true, roleName: true } })).map((r) => ({ id: r.id, label: r.roleName }))],
     ['Department', async () => (await prisma.department.findMany({ where: { id: { in: idsOf('Department') } }, select: { id: true, name: true } })).map((r) => ({ id: r.id, label: r.name }))],
@@ -237,5 +245,15 @@ async function enrichEntityLabels<T extends { entityType: string; entityId: stri
     }
   }
 
-  return rows.map((r) => ({ ...r, entityLabel: r.entityId ? label.get(`${r.entityType}:${r.entityId}`) ?? null : null }));
+  const snapshotLabel = (r: T): string | null => {
+    const value = r.newValue && typeof r.newValue === 'object' && !Array.isArray(r.newValue) ? r.newValue : r.oldValue;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const data = value as Record<string, unknown>;
+    const text = (key: string) => typeof data[key] === 'string' && data[key] ? String(data[key]) : null;
+    if (r.entityType === 'User' && text('fullName')) return [text('fullName'), text('employeeId') ? `(${text('employeeId')})` : null].filter(Boolean).join(' ');
+    if (r.entityType === 'TrainingTopic' && text('title')) return [text('topicNumber') || text('topicCode'), text('title')].filter(Boolean).join(' – ');
+    return text('roleName') || text('originalFileName') || text('certificateNumber') || text('displayName') ||
+      text('fullName') || text('title') || text('name') || text('questionText') || null;
+  };
+  return rows.map((r) => ({ ...r, entityLabel: r.entityId ? label.get(`${r.entityType}:${r.entityId}`) ?? snapshotLabel(r) : null }));
 }

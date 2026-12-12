@@ -12,6 +12,7 @@ import { toast } from '@/store/uiStore';
 import { apiError } from '@/lib/axios';
 import { formatDateTime } from '@/lib/format';
 import { svc } from '@/services';
+import { useServerSort } from '@/hooks/useServerSort';
 
 interface RequestRow {
   id: string;
@@ -40,7 +41,8 @@ export default function UserRequestsPage() {
   const decisionCheckInFlight = useRef(false);
   useOnEscape(!!createdUser, () => setCreatedUser(null));
 
-  const params = { page, pageSize: 50, search: search || undefined };
+  const tableSort = useServerSort(setPage);
+  const params = { page, pageSize: 50, search: search || undefined, ...tableSort.sortParams };
   const { data, isLoading } = useQuery({ queryKey: ['user-requests', params], queryFn: () => svc.users.listRequests(params) });
 
   const decideMutation = useMutation({
@@ -82,12 +84,12 @@ export default function UserRequestsPage() {
   }
 
   const columns: Column<RequestRow>[] = [
-    { key: 'fullName', header: 'Full Name' },
-    { key: 'employeeId', header: 'Employee ID' },
-    { key: 'windowsUsername', header: 'Username' },
-    { key: 'userType', header: 'Type' },
-    { key: 'createdAt', header: 'Requested', render: (r) => formatDateTime(r.createdAt) },
-    { key: 'status', header: 'Status', render: (r) => <Badge tone={r.status}>{r.status}</Badge> },
+    { key: 'fullName', header: 'Full Name', sortKey: 'fullName' },
+    { key: 'employeeId', header: 'Employee ID', sortKey: 'employeeId' },
+    { key: 'windowsUsername', header: 'Username', sortKey: 'windowsUsername' },
+    { key: 'userType', header: 'Type', sortKey: 'userType' },
+    { key: 'createdAt', header: 'Requested', sortKey: 'createdAt', render: (r) => formatDateTime(r.createdAt) },
+    { key: 'status', header: 'Status', sortKey: 'status', render: (r) => <Badge tone={r.status}>{r.status}</Badge> },
     {
       key: 'authorizedBy',
       header: 'Authorized by',
@@ -136,6 +138,8 @@ export default function UserRequestsPage() {
         pageSize={data?.pageSize ?? 50}
         total={data?.total ?? 0}
         onPageChange={setPage}
+        sort={tableSort.sort}
+        onSortChange={tableSort.onSortChange}
         emptyText="No pending requests."
       />
 

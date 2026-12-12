@@ -60,6 +60,37 @@ export const NON_PAGINATED_MATERIAL_EXTENSIONS: readonly string[] = [
   ...MATERIAL_TEXT_EXTENSIONS,
 ];
 
+/**
+ * The one status a person reads for a material version. Three stored flags describe it
+ * (isCurrentVersion, isObsolete, isStaged) and they only make sense together, so screens,
+ * print and export all derive the label here instead of showing the flags.
+ *  - live:     the version learners see.
+ *  - pending:  added to (or replacing a file on) a PUBLISHED course; it goes live when the
+ *              course's next version is published.
+ *  - archived: replaced by a newer version, archived or removed; kept for the record and
+ *              hidden from learners.
+ */
+export const MATERIAL_STATUSES = ['live', 'pending', 'archived'] as const;
+export type MaterialStatus = (typeof MATERIAL_STATUSES)[number];
+export const MATERIAL_STATUS_LABELS: Record<MaterialStatus, string> = {
+  live: 'Live',
+  pending: 'Awaiting publish',
+  archived: 'Archived',
+};
+export function materialStatus(m: { isCurrentVersion: boolean; isObsolete: boolean; isStaged?: boolean | null }): MaterialStatus {
+  if (m.isObsolete) return 'archived';
+  if (m.isCurrentVersion) return 'live';
+  if (m.isStaged) return 'pending';
+  return 'archived';
+}
+/** List filter values: a status, `active` (live + awaiting publish) or `all`. */
+export const MATERIAL_STATUS_FILTERS = ['active', 'all', ...MATERIAL_STATUSES] as const;
+export type MaterialStatusFilter = (typeof MATERIAL_STATUS_FILTERS)[number];
+/** A query-string value as a status filter; anything unrecognised means no filter. */
+export function parseMaterialStatusFilter(v: unknown): MaterialStatusFilter | undefined {
+  return typeof v === 'string' && (MATERIAL_STATUS_FILTERS as readonly string[]).includes(v) ? (v as MaterialStatusFilter) : undefined;
+}
+
 export const uploadMaterialSchema = z.object({
   topicId: uuid,
 });

@@ -34,6 +34,10 @@ services:
       FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://localhost:5173}
       BACKUP_DESTINATION: /app/backups
       STORAGE_ROOT: /app/storage
+      # Stage uploads on the same volume as STORAGE_ROOT, so a finished upload is moved into
+      # place by a rename. Staged elsewhere (the container layer), a multi-GB training video
+      # would have to be copied in full, and would fill the container's own disk while uploading.
+      STORAGE_TMP: /app/storage/tmp
       SEED_ADMIN_USERNAME: ${SEED_ADMIN_USERNAME:-admin}
       SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
       SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-admin@example.com}

@@ -2,7 +2,8 @@ import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Download, Trash2, Eye, Upload, Bookmark, RefreshCw, X } from 'lucide-react';
-import { ALLOWED_MATERIAL_EXTENSIONS } from '@izlearn/shared';
+import { ALLOWED_MATERIAL_EXTENSIONS, type MaterialStatusFilter } from '@izlearn/shared';
+import { MaterialStatusBadge } from '@/components/common/MaterialStatusBadge';
 import { PageHeader } from '@/components/common/PageHeader';
 import { ExportMenu } from '@/components/common/ExportMenu';
 import { printDocument, downloadDocumentPdf } from '@/lib/printDocument';
@@ -18,8 +19,9 @@ import { Select } from '@/components/ui/select';
 import { Badge } from '@/components/ui/badge';
 import { useAuthStore } from '@/store/authStore';
 import { toast } from '@/store/uiStore';
-import { api, apiError } from '@/lib/axios';
+import { apiError } from '@/lib/axios';
 import { svc } from '@/services';
+import { useServerSort } from '@/hooks/useServerSort';
 
 interface Material {
   id: string;
@@ -28,11 +30,20 @@ interface Material {
   version: number;
   isCurrentVersion: boolean;
   isObsolete: boolean;
+  isStaged?: boolean;
   isInstruction?: boolean;
   topicId?: string;
 }
 
 const FILE_TYPE_OPTIONS = ALLOWED_MATERIAL_EXTENSIONS.map((e) => ({ value: e, label: e.toUpperCase() }));
+// '' (the placeholder) means every version. The default hides archived files, which are
+// kept for the record but are no longer in use.
+const STATUS_OPTIONS: { value: MaterialStatusFilter; label: string }[] = [
+  { value: 'active', label: 'Live & awaiting publish' },
+  { value: 'live', label: 'Live' },
+  { value: 'pending', label: 'Awaiting publish' },
+  { value: 'archived', label: 'Archived' },
+];
 
 export default function MaterialLibraryPage() {
   const qc = useQueryClient();
@@ -62,6 +73,8 @@ export default function MaterialLibraryPage() {
   const [search, setSearch] = useState('');
   const [fileType, setFileType] = useState('');
   const [filterTopicId, setFilterTopicId] = useState('');
+  // Learners only ever receive live files, so the status filter is for material managers.
+  const [status, setStatus] = useState<MaterialStatusFilter | ''>(canDownload ? 'active' : '');
   const [uploadTopicId, setUploadTopicId] = useState('');
   const [deleting, setDeleting] = useState<Material | null>(null);
   const [viewing, setViewing] = useState<Material | null>(null);
@@ -84,14 +97,17 @@ export default function MaterialLibraryPage() {
   const { data: topics } = useQuery({ queryKey: ['topics', 'all'], queryFn: () => svc.topics.list({ pageSize: 200 }) });
   const topicOptions = ((topics?.data ?? []) as { id: string; title: string }[]).map((t) => ({ value: t.id, label: t.title }));
 
+  const tableSort = useServerSort(setPage);
   const { data, isLoading } = useQuery({
-    queryKey: ['materials', { page, search, fileType, filterTopicId }],
+    queryKey: ['materials', { page, search, fileType, filterTopicId, status, sort: tableSort.sort }],
     queryFn: () =>
       svc.materials.list({
+        ...tableSort.sortParams,
         page,
         search: search || undefined,
         fileType: fileType || undefined,
         topicId: filterTopicId || undefined,
+        status: status || undefined,
       }),
   });
 
@@ -116,17 +132,10 @@ export default function MaterialLibraryPage() {
   });
 
   const bulkUploadMut = useMutation({
-    mutationFn: async (files: File[]) => {
-      const fd = new FormData();
-      files.forEach((f) => fd.append('files', f));
-      // Library-level upload (no topicId): files become reusable library materials.
-      const r = await api.post('/materials/bulk', fd, {
-        onUploadProgress: (ev: { loaded: number; total?: number }) => {
-          if (ev.total) setBulkPct(Math.min(100, Math.round((ev.loaded / ev.total) * 100)));
-        },
-      });
-      return r.data.data as { uploaded: number; failed: number; errors: { fileName: string; error: string }[] };
-    },
+    // Library-level upload (no topicId): files become reusable library materials. Large
+    // files go up in resumable pieces (see svc.materials.bulkUpload).
+    mutationFn: async (files: File[]) =>
+      (await svc.materials.bulkUpload(files, undefined, setBulkPct)) as { uploaded: number; failed: number; errors: { fileName: string; error: string }[] },
     onSuccess: (res) => {
       if (res.uploaded > 0) toast.success(`${res.uploaded} file(s) uploaded to the library`);
       if (res.failed > 0) toast.error(`${res.failed} file(s) failed: ${res.errors.map((e) => e.fileName).join(', ')}`);
@@ -195,6 +204,7 @@ export default function MaterialLibraryPage() {
     {
       key: 'originalFileName',
       header: 'File',
+      sortKey: 'originalFileName',
       render: (r) => (
         <span className="flex items-center gap-2">
           <span className="font-medium text-slate-800">{r.originalFileName}</span>
@@ -202,10 +212,9 @@ export default function MaterialLibraryPage() {
         </span>
       ),
     },
-    { key: 'fileType', header: 'Type', render: (r) => <span className="uppercase">{r.fileType}</span> },
-    { key: 'version', header: 'Version', render: (r) => `v${r.version}` },
-    { key: 'isCurrentVersion', header: 'Current', render: (r) => (r.isCurrentVersion ? <Badge tone="APPROVED">Current</Badge> : <Badge tone="WAIVED">No</Badge>) },
-    { key: 'isObsolete', header: 'Obsolete', render: (r) => (r.isObsolete ? <Badge tone="REJECTED">Obsolete</Badge> : '—') },
+    { key: 'fileType', header: 'Type', sortKey: 'fileType', render: (r) => <span className="uppercase">{r.fileType}</span> },
+    { key: 'version', header: 'Version', sortKey: 'version', render: (r) => `v${r.version}` },
+    { key: 'status', header: 'Status', sortKey: 'status', render: (r) => <MaterialStatusBadge material={r} /> },
     {
       key: 'actions',
       header: '',
@@ -263,7 +272,7 @@ export default function MaterialLibraryPage() {
               {(canPrint || canExport) && <ExportMenu
                 formats={[...(canExport ? (['csv', 'excel', 'pdf'] as const) : []), ...(canPrint ? (['print'] as const) : [])]}
                 onSelect={(format) => {
-                  const filters = { search, fileType, topicId: filterTopicId };
+                  const filters = { search, fileType, topicId: filterTopicId, status };
                   if (format === 'print') return void printDocument('materials', filters);
                   if (format === 'pdf') return void downloadDocumentPdf('materials-export', filters);
                   void svc.tableExport('materials', filters, format === 'excel' ? 'xlsx' : 'csv').catch((e) => toast.error(apiError(e)));
@@ -388,6 +397,19 @@ export default function MaterialLibraryPage() {
             setPage(1);
           }}
         />
+        {canDownload && (
+          <Select
+            className="w-56 shrink-0"
+            options={STATUS_OPTIONS}
+            placeholder="All statuses"
+            unsorted
+            value={status}
+            onChange={(e) => {
+              setStatus(e.target.value as MaterialStatusFilter | '');
+              setPage(1);
+            }}
+          />
+        )}
       </div>
 
       {/* Bulk action bar — appears once one or more rows are selected. */}
@@ -411,6 +433,8 @@ export default function MaterialLibraryPage() {
         pageSize={data?.pageSize}
         total={data?.total}
         onPageChange={setPage}
+        sort={tableSort.sort}
+        onSortChange={tableSort.onSortChange}
         emptyText="No materials found."
         selectable={canArchive}
         selectedIds={selected}

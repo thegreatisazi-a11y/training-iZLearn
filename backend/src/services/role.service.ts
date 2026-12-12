@@ -3,6 +3,7 @@ import type { ExportTable } from '../utils/exportTable';
 import { PERMISSION_CATALOG, PERMISSION_CATEGORIES } from '@izlearn/shared';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../config/prisma';
+import { listOrderBy } from '../utils/listSort';
 import { AppError } from '../utils/response';
 import { auditContext } from '../utils/auditContext';
 import { signFromRequest } from './eSignature.service';
@@ -127,7 +128,7 @@ export async function listRoles(q: PaginationQuery) {
       where,
       skip: (q.page - 1) * q.pageSize,
       take: q.pageSize,
-      orderBy: { [q.sortBy || 'roleName']: q.sortDir },
+      orderBy: listOrderBy(q, ['roleName', 'description', 'isActive'], 'roleName', 'asc'),
     }),
     prisma.role.count({ where }),
   ]);

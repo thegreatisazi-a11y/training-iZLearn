@@ -5,7 +5,7 @@ import { tniStatus } from '@izlearn/shared';
 import { PageHeader } from '@/components/common/PageHeader';
 import { ExportMenu } from '@/components/common/ExportMenu';
 import { ReasonForChangeDialog } from '@/components/common/ReasonForChangeDialog';
-import { DataTable, Column } from '@/components/common/DataTable';
+import { DataTable, Column, type TableSort } from '@/components/common/DataTable';
 import { ESignatureModal, ESignaturePayload } from '@/components/common/ESignatureModal';
 import { MultiSelect } from '@/components/common/MultiSelect';
 import { ConfirmDialog } from '@/components/common/ConfirmDialog';
@@ -19,6 +19,7 @@ import { toast } from '@/store/uiStore';
 import { apiError } from '@/lib/axios';
 import { printDocument, downloadDocumentPdf } from '@/lib/printDocument';
 import { svc } from '@/services';
+import { formatDateTime } from '@/lib/format';
 
 interface TNI {
   id: string;
@@ -26,6 +27,7 @@ interface TNI {
   topicTitle?: string;
   justification: string;
   status: string;
+  createdAt: string;
   isDeleted?: boolean;
 }
 
@@ -255,6 +257,7 @@ export default function TNIPage() {
 
   const [view, setView] = useState<'requests' | 'matrix'>('requests');
   const [page, setPage] = useState(1);
+  const [tableSort, setTableSort] = useState<TableSort | null>(null);
   const [status, setStatus] = useState('');
   const [creating, setCreating] = useState(false);
   const [form, setForm] = useState(emptyForm);
@@ -278,8 +281,8 @@ export default function TNIPage() {
   const topicOptions = (courses ?? []).map((t) => ({ value: t.id, label: `${t.code} – ${t.title}` }));
 
   const { data, isLoading } = useQuery({
-    queryKey: ['tni', { page, status }],
-    queryFn: () => svc.tni.list({ page, status: status || undefined }),
+    queryKey: ['tni', { page, status, tableSort }],
+    queryFn: () => svc.tni.list({ page, status: status || undefined, sortBy: tableSort?.key, sortDir: tableSort?.direction }),
   });
 
   /** Print every TNI matching the current status filter (server-rendered). */
@@ -352,7 +355,8 @@ export default function TNIPage() {
     { key: 'user', header: 'User', render: (r) => <span className="font-medium text-slate-800">{r.userFullName ?? '—'}</span> },
     { key: 'topic', header: 'Course', render: (r) => r.topicTitle ?? '—' },
     { key: 'justification', header: 'Justification', render: (r) => <span className="text-slate-600">{r.justification}</span> },
-    { key: 'status', header: 'Status', render: (r) => <Badge tone={r.status}>{r.status}</Badge> },
+    { key: 'status', header: 'Status', sortKey: 'status', render: (r) => <Badge tone={r.status}>{r.status}</Badge> },
+    { key: 'createdAt', header: 'Requested', sortKey: 'createdAt', render: (r) => formatDateTime(r.createdAt) },
     {
       key: 'actions',
       header: '',
@@ -467,6 +471,8 @@ export default function TNIPage() {
         pageSize={data?.pageSize}
         total={data?.total}
         onPageChange={setPage}
+        sort={tableSort}
+        onSortChange={(next) => { setTableSort(next); setPage(1); }}
         emptyText="No TNIs found."
       />
 

@@ -32,7 +32,7 @@ export async function createApp(): Promise<Express> {
   app.use(
     compression({
       filter: (req, res) => {
-        if (/\/export$|\/download$/.test(req.path)) return false;
+        if (/\/export$|\/download$|\/stream$/.test(req.path)) return false;
         return compression.filter(req, res);
       },
     }),

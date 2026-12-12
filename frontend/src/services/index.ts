@@ -1,4 +1,5 @@
 import { api } from '@/lib/axios';
+import { forgetStaged, needsResumable, stageFiles } from '@/lib/resumableUpload';
 import { createCrud, ListParams } from './crud';
 
 /** Shapes returned by the /lookups routes (pickers and name maps). */
@@ -149,7 +150,16 @@ export const svc = {
 
   materials: {
     list: (params?: ListParams) => api.get('/materials', { params }).then((r) => r.data),
-    upload: (file: File, topicId: string, onProgress?: (pct: number) => void) => {
+    get: (id: string) => data<{ id: string; originalFileName: string; fileType: string }>(api.get(`/materials/${id}`)),
+    upload: async (file: File, topicId: string, onProgress?: (pct: number) => void) => {
+      if (needsResumable([file])) {
+        // Large file: sent in pieces that survive a dropped connection (lib/resumableUpload).
+        const [uploadId] = await stageFiles([file], onProgress);
+        const result = await api.post('/materials', { uploadId, topicId }).then((r) => r.data.data);
+        forgetStaged([file]);
+        onProgress?.(100);
+        return result;
+      }
       const fd = new FormData();
       fd.append('file', file);
       fd.append('topicId', topicId);
@@ -159,14 +169,31 @@ export const svc = {
      * Upload several files to a course in one request. The server adds each as its own
      * current material (no file supersedes another) and returns an
      * { uploaded, failed, errors[] } summary; partial success is HTTP 200.
+     * Without a topicId the files become Material Library files.
      */
-    bulkUpload: (files: File[], topicId: string, onProgress?: (pct: number) => void) => {
+    bulkUpload: async (files: File[], topicId?: string, onProgress?: (pct: number) => void) => {
+      if (needsResumable(files)) {
+        const uploadIds = await stageFiles(files, onProgress);
+        const result = await api.post('/materials/bulk', { uploadIds, topicId }).then((r) => r.data.data);
+        // Files the server refused keep their staged bytes for a retry; the rest are done.
+        const failed = new Set(((result?.errors ?? []) as { fileName: string }[]).map((e) => e.fileName));
+        forgetStaged(files.filter((f) => !failed.has(f.name)));
+        onProgress?.(100);
+        return result;
+      }
       const fd = new FormData();
       files.forEach((f) => fd.append('files', f));
-      fd.append('topicId', topicId);
+      if (topicId) fd.append('topicId', topicId);
       return api.post('/materials/bulk', fd, upCfg(onProgress)).then((r) => r.data.data);
     },
-    replace: (id: string, file: File, reasonForChange?: string, onProgress?: (pct: number) => void) => {
+    replace: async (id: string, file: File, reasonForChange?: string, onProgress?: (pct: number) => void) => {
+      if (needsResumable([file])) {
+        const [uploadId] = await stageFiles([file], onProgress);
+        const result = await api.post(`/materials/${id}/replace`, { uploadId, reasonForChange }).then((r) => r.data.data);
+        forgetStaged([file]);
+        onProgress?.(100);
+        return result;
+      }
       const fd = new FormData();
       fd.append('file', file);
       if (reasonForChange) fd.append('reasonForChange', reasonForChange);
@@ -177,7 +204,14 @@ export const svc = {
     // Global "training instruction" file shown before reading on Start Training.
     instruction: () => data(api.get('/materials/instruction')),
     setInstruction: (id: string, on: boolean) => data(api.patch(`/materials/${id}/set-instruction`, { on })),
-    replaceInstruction: (file: File, onProgress?: (pct: number) => void) => {
+    replaceInstruction: async (file: File, onProgress?: (pct: number) => void) => {
+      if (needsResumable([file])) {
+        const [uploadId] = await stageFiles([file], onProgress);
+        const result = await api.post('/materials/instruction/replace', { uploadId }).then((r) => r.data.data);
+        forgetStaged([file]);
+        onProgress?.(100);
+        return result;
+      }
       const fd = new FormData();
       fd.append('file', file);
       return api.post('/materials/instruction/replace', fd, upCfg(onProgress)).then((r) => r.data.data);

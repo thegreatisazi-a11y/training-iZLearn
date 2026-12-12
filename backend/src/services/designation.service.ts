@@ -1,4 +1,5 @@
 import { prisma } from '../config/prisma';
+import { listOrderBy } from '../utils/listSort';
 import { AppError } from '../utils/response';
 import type { PaginationQuery } from '@izlearn/shared';
 
@@ -15,7 +16,7 @@ export async function listDesignations(q: PaginationQuery & { includeInactive?: 
       where,
       skip: (q.page - 1) * q.pageSize,
       take: q.pageSize,
-      orderBy: { displayName: 'asc' },
+      orderBy: listOrderBy(q, ['displayName', 'code', 'description', 'isActive'], 'displayName', 'asc'),
     }),
     prisma.designationMaster.count({ where }),
   ]);

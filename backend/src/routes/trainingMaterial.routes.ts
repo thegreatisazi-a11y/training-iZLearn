@@ -1,9 +1,11 @@
 import { Router } from 'express';
 import * as c from '../controllers/trainingMaterial.controller';
 import { authenticate } from '../middlewares/auth.middleware';
-import { requirePermission } from '../middlewares/rbac.middleware';
+import { authenticateVideoPlayback } from '../middlewares/videoPlayback.middleware';
+import { requireAnyPermission, requirePermission } from '../middlewares/rbac.middleware';
 import { requireReasonForChange, captureReasonIfPresent } from '../middlewares/reasonForChange.middleware';
 import { uploadFile } from '../middlewares/upload.middleware';
+import { attachStagedUploads } from '../middlewares/stagedUpload.middleware';
 
 /**
  * @openapi
@@ -12,10 +14,22 @@ import { uploadFile } from '../middlewares/upload.middleware';
  *     description: Training content (Module 4) — uploaded course materials & library
  */
 const router = Router();
+// The native player makes its own requests, without Axios's Authorization header.
+router.get('/:id/stream', authenticateVideoPlayback, c.streamVideo);
 router.use(authenticate);
 
 // Material-library / management read (managers only — controls the menu + library page).
 router.get('/', requirePermission('materialManagement', 'view'), c.list);
+
+// Resumable uploads: a large file is sent in pieces and survives a dropped connection.
+// Staging stores nothing as a material; the upload routes below (which check their own
+// toggle) take the finished upload as `uploadId`, so either toggle that can upload may stage.
+// Declared before the '/:id' routes so 'uploads' is never read as a material id.
+const canStageUpload = requireAnyPermission('materialManagement', ['create', 'edit']);
+router.post('/uploads', canStageUpload, c.startResumableUpload);
+router.get('/uploads/:uploadId', canStageUpload, c.resumableUploadStatus);
+router.put('/uploads/:uploadId', canStageUpload, c.appendResumableChunk);
+router.delete('/uploads/:uploadId', canStageUpload, c.cancelResumableUpload);
 
 // --- Personal training-reading endpoints (ANY authenticated user) ---
 // Reading/viewing material for one's OWN assigned training is a personal action (like
@@ -35,10 +49,12 @@ router.post(
   '/instruction/replace',
   requirePermission('materialManagement', 'edit'),
   uploadFile.single('file'),
+  attachStagedUploads('file'),
   c.replaceInstruction,
 );
 router.get('/:id', requirePermission('materialManagement', 'view'), c.get);
 router.get('/:id/download', c.download);
+router.post('/:id/playback', c.createPlayback);
 // Locked, view-only PDF for the in-app viewer (native PDFs pass through; Office docs are
 // converted to PDF server-side and cached).
 router.get('/:id/view-pdf', c.viewPdf);
@@ -57,9 +73,9 @@ router.patch('/:id/set-instruction', requirePermission('materialManagement', 'ed
 // Trainee acknowledges the instruction before starting (personal action, any user).
 router.post('/:id/acknowledge-instruction', c.acknowledgeInstruction);
 // topicId is supplied in the multipart body alongside the file.
-router.post('/', requirePermission('materialManagement', 'create'), uploadFile.single('file'), c.upload);
+router.post('/', requirePermission('materialManagement', 'create'), uploadFile.single('file'), attachStagedUploads('file'), c.upload);
 // CR-MAT2: bulk-upload multiple files (library-level when no topicId supplied).
-router.post('/bulk', requirePermission('materialManagement', 'create'), uploadFile.array('files', 50), c.bulkUpload);
+router.post('/bulk', requirePermission('materialManagement', 'create'), uploadFile.array('files', 50), attachStagedUploads('files'), c.bulkUpload);
 // 4.2: attach an existing library material to a course as the current version.
 router.post('/attach', requirePermission('materialManagement', 'create'), captureReasonIfPresent, c.attachFromLibrary);
 // 4.1: replace/update a specific material with a new uploaded version. On a published
@@ -69,6 +85,7 @@ router.post(
   '/:id/replace',
   requirePermission('materialManagement', 'edit'),
   uploadFile.single('file'),
+  attachStagedUploads('file'),
   captureReasonIfPresent,
   c.replace,
 );

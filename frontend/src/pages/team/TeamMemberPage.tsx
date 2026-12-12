@@ -7,7 +7,7 @@ import { printDocument } from '@/lib/printDocument';
 import { CvDocument } from '@/components/common/CvDocument';
 import { CvReviewActions } from '@/components/common/CvReviewActions';
 import { PageHeader } from '@/components/common/PageHeader';
-import { DataTable, type Column } from '@/components/common/DataTable';
+import { DataTable, type Column, type TableSort } from '@/components/common/DataTable';
 import { ESignatureModal, type ESignaturePayload } from '@/components/common/ESignatureModal';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -19,6 +19,9 @@ import { toast } from '@/store/uiStore';
 import { apiError } from '@/lib/axios';
 import { formatDate, formatDateTime } from '@/lib/format';
 import { svc } from '@/services';
+import { sortTableRows } from '@/lib/tableSort';
+import { trainingBucket, type TrainingBucket } from './teamTrainingFilter';
+import { StatusCardFilter } from '@/components/common/StatusCardFilter';
 
 interface AssignmentRow {
   id: string;
@@ -128,6 +131,8 @@ export default function TeamMemberPage() {
   const [exception, setException] = useState<{ row: AssignmentRow; restore: boolean } | null>(null);
   const [jdOpen, setJdOpen] = useState(false);
   const [cvOpen, setCvOpen] = useState(false);
+  const [trainingFilter, setTrainingFilter] = useState<TrainingBucket>('all');
+  const [trainingSort, setTrainingSort] = useState<TableSort | null>(null);
 
   const { data, isLoading } = useQuery({
     queryKey: ['team-member', userId],
@@ -198,10 +203,11 @@ export default function TeamMemberPage() {
   const pendingRetakes = (data?.retakeRequests ?? []).filter((r) => r.status === 'PENDING_APPROVAL');
 
   const assignmentColumns: Column<AssignmentRow>[] = [
-    { key: 'num', header: 'Course No.', render: (r) => <span className="font-mono text-xs">{r.topicNumber ?? '—'}</span> },
+    { key: 'num', header: 'Course No.', sortKey: 'topicNumber', render: (r) => <span className="font-mono text-xs">{r.topicNumber ?? '—'}</span> },
     {
       key: 'title',
       header: 'Training',
+      sortKey: 'topic',
       render: (r) => (
         <span>
           <span className="font-medium text-slate-800">{r.topic}</span>
@@ -209,11 +215,11 @@ export default function TeamMemberPage() {
         </span>
       ),
     },
-    { key: 'version', header: 'Version', render: (r) => (r.version != null ? `v${r.version}` : '—') },
-    { key: 'type', header: 'Type', render: (r) => (r.trainingType ?? '').replace(/_/g, ' ') || '—' },
-    { key: 'status', header: 'Status', render: (r) => <span><Badge tone={STATUS_TONE[r.status] ?? 'default'}>{r.status.replace(/_/g, ' ')}</Badge>{r.status === 'NOT_REQUIRED' && r.notRequiredReason && <span className="mt-1 block text-xs text-slate-500" title={r.notRequiredAt ? `Marked ${formatDateTime(r.notRequiredAt)}` : undefined}>{r.notRequiredReason}</span>}</span> },
+    { key: 'version', header: 'Version', sortKey: 'version', render: (r) => (r.version != null ? `v${r.version}` : '—') },
+    { key: 'type', header: 'Type', sortKey: 'trainingType', render: (r) => (r.trainingType ?? '').replace(/_/g, ' ') || '—' },
+    { key: 'status', header: 'Status', sortKey: 'status', render: (r) => <span><Badge tone={STATUS_TONE[r.status] ?? 'default'}>{r.status.replace(/_/g, ' ')}</Badge>{r.status === 'NOT_REQUIRED' && r.notRequiredReason && <span className="mt-1 block text-xs text-slate-500" title={r.notRequiredAt ? `Marked ${formatDateTime(r.notRequiredAt)}` : undefined}>{r.notRequiredReason}</span>}</span> },
     {
-      key: 'attempts',
+      key: 'attempts', sortKey: 'attemptsUsed',
       header: 'Attempts',
       render: (r) => {
         // A reading-only completion has no assessment attempts to report.
@@ -237,7 +243,7 @@ export default function TeamMemberPage() {
         );
       },
     },
-    { key: 'score', header: 'Best Score', render: (r) => (r.bestScore != null ? `${r.bestScore}%` : '—') },
+    { key: 'score', header: 'Best Score', sortKey: 'bestScore', render: (r) => (r.bestScore != null ? `${r.bestScore}%` : '—') },
     {
       key: 'result',
       header: 'Result',
@@ -251,7 +257,7 @@ export default function TeamMemberPage() {
           <span className="text-slate-400">—</span>
         ),
     },
-    { key: 'due', header: 'Due', render: (r) => formatDate(r.dueDate) },
+    { key: 'due', header: 'Due', sortKey: 'dueDate', render: (r) => formatDate(r.dueDate) },
     {
       key: 'retake',
       header: '',
@@ -271,19 +277,19 @@ export default function TeamMemberPage() {
 
   if (isLoading) return <PageLoader />;
 
-  // Counts are mutually exclusive and cover every row, so Completed + In progress/pending +
-  // Overdue + Blocked always adds up to Assigned. OVERDUE previously fell into "pending".
+  // The same bucket function drives both card counts and table filtering.
   const summary = (data?.assignments ?? []).reduce(
     (acc, a) => {
-      if (a.status === 'NOT_REQUIRED') return acc;
       acc.total += 1;
-      if (a.isPassed || a.status === 'COMPLETED' || a.status === 'WAIVED') acc.completed += 1;
-      else if (a.isBlocked || a.status === 'BLOCKED') acc.blocked += 1;
-      else if (a.status === 'OVERDUE') acc.overdue += 1;
-      else acc.pending += 1;
+      acc[trainingBucket(a)] += 1;
       return acc;
     },
-    { total: 0, completed: 0, pending: 0, overdue: 0, blocked: 0 },
+    { total: 0, completed: 0, pending: 0, overdue: 0, blocked: 0, notRequired: 0 },
+  );
+  const visibleAssignments = sortTableRows(
+    (data?.assignments ?? []).filter((row) => trainingFilter === 'all' || trainingBucket(row) === trainingFilter),
+    trainingSort,
+    (row, key) => (row as unknown as Record<string, string | number | boolean | null | undefined>)[key],
   );
 
   return (
@@ -310,13 +316,20 @@ export default function TeamMemberPage() {
         }
       />
 
-      <div className="mb-5 grid grid-cols-2 gap-4 md:grid-cols-5">
-        <Card><CardContent><div className="text-2xl font-semibold text-slate-800">{summary.total}</div><div className="text-xs text-slate-500">Assigned</div></CardContent></Card>
-        <Card><CardContent><div className="text-2xl font-semibold text-green-600">{summary.completed}</div><div className="text-xs text-slate-500">Completed</div></CardContent></Card>
-        <Card><CardContent><div className="text-2xl font-semibold text-amber-600">{summary.pending}</div><div className="text-xs text-slate-500">In progress / pending</div></CardContent></Card>
-        <Card><CardContent><div className="text-2xl font-semibold text-red-600">{summary.overdue}</div><div className="text-xs text-slate-500">Overdue</div></CardContent></Card>
-        <Card><CardContent><div className="text-2xl font-semibold text-red-600">{summary.blocked}</div><div className="text-xs text-slate-500">Blocked</div></CardContent></Card>
-      </div>
+      <StatusCardFilter
+        label="Filter assigned trainings"
+        itemNoun="trainings"
+        value={trainingFilter}
+        onChange={setTrainingFilter}
+        cards={[
+          { key: 'all', label: 'Assigned', count: summary.total, tone: 'text-slate-800' },
+          { key: 'completed', label: 'Completed', count: summary.completed, tone: 'text-green-600' },
+          { key: 'pending', label: 'In progress / pending', count: summary.pending, tone: 'text-amber-600' },
+          { key: 'overdue', label: 'Overdue', count: summary.overdue, tone: 'text-red-600' },
+          { key: 'blocked', label: 'Blocked', count: summary.blocked, tone: 'text-red-600' },
+          { key: 'notRequired', label: 'Not required', count: summary.notRequired, tone: 'text-slate-600' },
+        ]}
+      />
 
       {/* Pending retake requests awaiting this supervisor's decision */}
       {pendingRetakes.length > 0 && (
@@ -350,7 +363,7 @@ export default function TeamMemberPage() {
       )}
 
       <h2 className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-400">Assigned trainings</h2>
-      <DataTable columns={assignmentColumns} rows={data?.assignments ?? []} emptyText="No trainings assigned to this user." />
+      <DataTable columns={assignmentColumns} rows={visibleAssignments} sort={trainingSort} onSortChange={setTrainingSort} emptyText={trainingFilter === 'all' ? 'No trainings assigned to this user.' : 'No trainings match this status.'} />
 
       {/* Retake request history (decided ones) */}
       {(data?.retakeRequests ?? []).some((r) => r.status !== 'PENDING_APPROVAL') && (

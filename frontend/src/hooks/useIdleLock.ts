@@ -15,7 +15,7 @@ export function useIdleLock(timeoutMinutes = 15) {
       window.clearTimeout(timer.current);
       timer.current = window.setTimeout(() => lock(), timeoutMinutes * 60 * 1000);
     };
-    const events = ['mousemove', 'keydown', 'click', 'scroll', 'touchstart'];
+    const events = ['mousemove', 'keydown', 'click', 'scroll', 'touchstart', 'izlearn:video-activity'];
     events.forEach((e) => window.addEventListener(e, reset, { passive: true }));
     reset();
     return () => {

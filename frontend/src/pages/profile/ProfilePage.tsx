@@ -271,6 +271,7 @@ export default function ProfilePage() {
     {
       key: 'topic',
       header: 'Course',
+      sortKey: 'topic', sortValue: (r) => r.topicTitle || r.topicNumber,
       // Link to the course; falls back to plain text if there's no course id.
       render: (r) =>
         r.topicId ? (
@@ -281,8 +282,8 @@ export default function ProfilePage() {
           r.topicTitle || r.topicNumber || '—'
         ),
     },
-    { key: 'status', header: 'Status', render: (r) => <Badge tone={r.status}>{r.status}</Badge> },
-    { key: 'dueDate', header: 'Due Date', render: (r) => formatDate(r.dueDate) },
+    { key: 'status', header: 'Status', sortKey: 'status', render: (r) => <Badge tone={r.status}>{r.status}</Badge> },
+    { key: 'dueDate', header: 'Due Date', sortKey: 'dueDate', render: (r) => formatDate(r.dueDate) },
   ];
   // View a certificate PDF inline. The tab is opened synchronously (within the click) so
   // it isn't blocked as a popup, then pointed at the authed PDF blob once fetched.
@@ -301,10 +302,10 @@ export default function ProfilePage() {
   };
 
   const certColumns: Column<Certificate>[] = [
-    { key: 'certificateNumber', header: 'Certificate No.' },
-    { key: 'topic', header: 'Course', render: (r) => (r.topicNumber ? `${r.topicNumber} – ${r.topicTitle ?? r.topicId}` : r.topicTitle || '—') },
-    { key: 'certificateType', header: 'Type' },
-    { key: 'issuedAt', header: 'Issued', render: (r) => formatDate(r.issuedAt) },
+    { key: 'certificateNumber', header: 'Certificate No.', sortKey: 'certificateNumber' },
+    { key: 'topic', header: 'Course', sortKey: 'topic', sortValue: (r) => r.topicTitle || r.topicNumber, render: (r) => (r.topicNumber ? `${r.topicNumber} – ${r.topicTitle ?? r.topicId}` : r.topicTitle || '—') },
+    { key: 'certificateType', header: 'Type', sortKey: 'certificateType' },
+    { key: 'issuedAt', header: 'Issued', sortKey: 'issuedAt', render: (r) => formatDate(r.issuedAt) },
     {
       key: 'actions',
       header: '',
@@ -322,9 +323,9 @@ export default function ProfilePage() {
     },
   ];
   const docColumns: Column<PersonalDoc>[] = [
-    { key: 'title', header: 'Title' },
-    { key: 'documentType', header: 'Type' },
-    { key: 'uploadedAt', header: 'Uploaded', render: (r) => formatDate(r.uploadedAt ?? r.createdAt) },
+    { key: 'title', header: 'Title', sortKey: 'title' },
+    { key: 'documentType', header: 'Type', sortKey: 'documentType' },
+    { key: 'uploadedAt', header: 'Uploaded', sortKey: 'uploadedAt', sortValue: (r) => r.uploadedAt ?? r.createdAt, render: (r) => formatDate(r.uploadedAt ?? r.createdAt) },
     {
       key: 'actions',
       header: '',

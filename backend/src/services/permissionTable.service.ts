@@ -1,5 +1,6 @@
 import type { AuthUser } from '../types';
 import type { ExportTable } from '../utils/exportTable';
+import { MATERIAL_STATUS_LABELS, materialStatus, parseMaterialStatusFilter } from '@izlearn/shared';
 import { AppError } from '../utils/response';
 import { formatDate, formatDateTime } from '../utils/dateUtils';
 import { schedulingScope } from '../utils/schedulingScope';
@@ -59,12 +60,13 @@ export async function buildPermissionTable(type: PermissionTableType, requester:
   if (type === 'materials') {
     const result = await materials.listMaterials({ ...q, search: params.search, fileType: params.fileType,
       // Decided on the server, never by the query string: a learner only ever gets current files.
-      topicId: params.topicId, onlyCurrent: !managesMaterials(requester.permissions) || params.onlyCurrent === 'true' });
+      topicId: params.topicId, onlyCurrent: !managesMaterials(requester.permissions) || params.onlyCurrent === 'true',
+      status: parseMaterialStatusFilter(params.status) });
     return { title: 'Material Library', columns: [
       { key: 'file', header: 'File' }, { key: 'type', header: 'Type' }, { key: 'version', header: 'Version' },
       { key: 'status', header: 'Status' }, { key: 'uploaded', header: 'Uploaded' },
     ], rows: result.data.map((r) => ({ file: r.originalFileName, type: r.fileType, version: r.version,
-      status: r.isObsolete ? 'Obsolete' : r.isCurrentVersion ? 'Current' : 'Superseded', uploaded: formatDateTime(r.createdAt) })) };
+      status: MATERIAL_STATUS_LABELS[materialStatus(r)], uploaded: formatDateTime(r.createdAt) })) };
   }
   if (type === 'certificates') {
     const own = await certificates.listCertificates({ userId: requester.id });

@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../config/prisma';
+import { listOrderBy } from '../utils/listSort';
 import { AppError } from '../utils/response';
 import type { CreateLocationInput, UpdateLocationInput, PaginationQuery } from '@izlearn/shared';
 
@@ -22,7 +23,7 @@ export async function listLocations(q: PaginationQuery) {
       where,
       skip: (q.page - 1) * q.pageSize,
       take: q.pageSize,
-      orderBy: { [q.sortBy || 'name']: q.sortDir },
+      orderBy: listOrderBy(q, ['name', 'description', 'isActive'], 'name', 'asc'),
     }),
     prisma.location.count({ where }),
   ]);

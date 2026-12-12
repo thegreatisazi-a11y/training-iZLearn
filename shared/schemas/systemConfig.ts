@@ -55,7 +55,7 @@ export const DEFAULT_SYSTEM_CONFIG: Record<string, { value: string; description:
   'backup.auto_enabled': { value: 'true', description: 'Enable scheduled database backups' },
   'backup.cron_expression': { value: '0 1 * * *', description: 'Cron for automatic backups' },
   'backup.destination_path': { value: '/app/backups', description: 'Legacy setting; complete backup destination is configured by BACKUP_DESTINATION' },
-  'upload.max_size_mb': { value: '0', description: 'Maximum size per uploaded file in MB, including documents, materials, Excel imports and backup bundles. 0 = no limit.' },
+  'upload.max_size_mb': { value: '0', description: 'Maximum size per uploaded file in MB, including documents, materials, Excel imports and backup bundles. 0 means no limit.' },
   'security.allowed_origins': { value: 'http://localhost:5173', description: 'Comma-separated CORS whitelist' },
   'security.allowed_ip_ranges': { value: '', description: 'UR-80: comma-separated client IP prefixes allowed to access the app (empty = no restriction)' },
   'assessment.default_question_count': { value: '10', description: 'Default number of questions per assessment' },

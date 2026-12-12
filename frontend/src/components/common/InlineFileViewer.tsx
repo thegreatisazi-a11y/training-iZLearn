@@ -63,8 +63,9 @@ const SERVER_PDF_EXTS = ['ppt', 'pptx'];
 // const OFFICE_HTML_FALLBACK_EXTS = ['docx'];
 
 /**
- * In-app LOCKED file viewer (CR-32 + CR-MAT1). Fetches the protected material as a
- * blob (so the JWT auth header is sent) and renders it inline as a controlled,
+ * In-app LOCKED file viewer (CR-32 + CR-MAT1). Fetches most protected materials as
+ * blobs with the JWT header; same-origin video uses authenticated byte ranges.
+ * Renders files inline as a controlled,
  * view-only surface for ALL roles — without any download, print, open-in-Drive, save,
  * or text-selection affordance. Supported types:
  *   - PDF and Office docs (doc/docx/ppt/pptx/xls/xlsx) → pdf.js. Office files are
@@ -109,6 +110,7 @@ export function InlineFileViewer({
   const [blob, setBlob] = useState<Blob | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  const lastVideoActivity = useRef(0);
 
   // Image zoom controls (PDF has its own controls inside PdfDocViewer).
   const [zoomMode, setZoomMode] = useState<'fit-width' | 'fit-page' | 'custom'>('fit-width');
@@ -123,6 +125,9 @@ export function InlineFileViewer({
   const isXlsx = ext === 'xlsx';
   const isPdf = ext === 'pdf';
   const usesServerPdf = SERVER_PDF_EXTS.includes(ext);
+  // Video always streams through the native player (byte ranges: it starts playing after the
+  // first few seconds arrive and fetches the rest as it plays or seeks), never as a whole Blob.
+  const streamsVideo = isVideo;
   // // Set when the server conversion failed for a docx/xlsx, switching that file to the
   // // in-browser HTML renderer instead of showing an error.
   // const [officeHtmlFallback, setOfficeHtmlFallback] = useState(false);
@@ -143,25 +148,45 @@ export function InlineFileViewer({
     setLoading(true);
     setError('');
     setBlob(null);
+    setUrl(null);
     // L-C4: reset the image zoom so a new file doesn't inherit the previous one's zoom.
     setZoomMode('fit-width');
     setZoomPct(100);
-    // Presentations/legacy binaries fetch the server-converted PDF; everything else
-    // (incl. docx/xlsx, which are converted in-browser) streams the raw file.
+    // Presentations fetch the server-converted PDF. Video uses the browser player after a
+    // scoped playback setup; other types use a Blob.
     const endpoint = usesServerPdf ? `/materials/${materialId}/view-pdf` : `/materials/${materialId}/download`;
     // // A docx/xlsx whose server conversion fails retries as in-browser HTML rather than
     // // erroring, so the trainee can always read the document.
     // let retryingAsHtml = false;
-    api
-      .get(endpoint, { responseType: 'blob' })
+    const request = streamsVideo
+      ? api.post(`/materials/${materialId}/playback`).then((res) => {
+        if (cancelled) return;
+        const { path, ticket } = (res.data?.data ?? {}) as { path?: string; ticket?: string };
+        if (!path?.startsWith(`/api/materials/${encodeURIComponent(materialId)}/stream`)) throw new Error('Invalid video playback URL');
+        // Same origin: the HttpOnly cookie set by /playback authorises the stream. A separate
+        // API origin (e.g. frontend and API on different hosts) never receives that cookie
+        // from a <video> request, so the material-scoped ticket travels in the URL instead.
+        const apiOrigin = new URL(api.defaults.baseURL ?? '/api', window.location.href).origin;
+        if (apiOrigin === window.location.origin) return setUrl(path);
+        const streamUrl = new URL(path, apiOrigin);
+        if (ticket) streamUrl.searchParams.set('t', ticket);
+        setUrl(streamUrl.toString());
+      })
+      : api.get(endpoint, { responseType: 'blob' })
       .then((res) => {
         if (cancelled) return;
         const b = res.data as Blob;
         setBlob(b);
         objectUrl = URL.createObjectURL(b);
         setUrl(objectUrl);
+      });
+    request
+      .catch((e) => {
+        if (cancelled) return;
+        setError(apiError(e));
+        // A video that cannot start still settles readiness, so a read timer never waits forever.
+        if (streamsVideo) onReady?.(materialId);
       })
-      .catch((e) => !cancelled && setError(apiError(e)))
       .finally(() => {
       // .catch((e) => {
         if (cancelled) return;
@@ -178,13 +203,13 @@ export function InlineFileViewer({
         // Loading has settled and the viewer now shows the file (or a fallback panel) —
         // signal readiness so consumers start their read-time timer only from this point,
         // never counting load time, and never deadlocking if a file can't be previewed.
-        onReady?.(materialId);
+        if (!streamsVideo) onReady?.(materialId);
       });
     return () => {
       cancelled = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [materialId, usesServerPdf]);
+  }, [materialId, usesServerPdf, streamsVideo]);
 
   if (loading)
     return (
@@ -263,9 +288,20 @@ export function InlineFileViewer({
       <div className={`${lockClass} ${heightClass}`} style={lockStyle} onContextMenu={onCtx}>
         <video
           src={url}
+          preload="metadata"
           controls
           controlsList="nodownload noplaybackrate"
           disablePictureInPicture
+          onCanPlay={() => { if (streamsVideo) onReady?.(materialId); }}
+          onTimeUpdate={(event) => {
+            if (document.visibilityState !== 'visible' || event.currentTarget.paused) return;
+            const now = Date.now();
+            if (now - lastVideoActivity.current >= 30_000) {
+              lastVideoActivity.current = now;
+              window.dispatchEvent(new Event('izlearn:video-activity'));
+            }
+          }}
+          onError={() => { setError('Video playback is unavailable. Please reopen the material.'); onReady?.(materialId); }}
           onContextMenu={onCtx}
           className="h-full w-full rounded border border-slate-200"
         />

@@ -31,4 +31,11 @@ it('displays the role beneath the username in one column, including the unavaila
   expect(userCells[0].textContent).toBe('darshitAs Trainer');
   expect(userCells[0].querySelector('.text-xs')?.textContent).toBe('As Trainer');
   expect(userCells[1].textContent).toBe('darshitRole context unavailable');
+  const record = element.querySelectorAll('tbody tr')[0].querySelectorAll('td')[4].querySelector('span')!;
+  expect(record.textContent).toBe('A long course record name that should wrap onto multiple lines instead of being truncated');
+  expect(record.classList.contains('truncate')).toBe(false);
+  expect(record.classList.contains('whitespace-normal')).toBe(true);
+  expect(element.querySelector('table')!.classList.contains('table-fixed')).toBe(true);
+  // Rows are separated by horizontal lines only; vertical cell borders were removed.
+  expect(userCells[0].classList.contains('border-r')).toBe(false);
 });

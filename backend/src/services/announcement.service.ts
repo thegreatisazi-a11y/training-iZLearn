@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import DOMPurify from 'isomorphic-dompurify';
 import { prisma } from '../config/prisma';
+import { listOrderBy } from '../utils/listSort';
 import { AppError } from '../utils/response';
 import { notifyAnnouncement } from './notification.service';
 import type { CreateAnnouncementInput, UpdateAnnouncementInput, PaginationQuery } from '@izlearn/shared';
@@ -29,7 +30,7 @@ export async function listAnnouncements(q: PaginationQuery) {
       where,
       skip: (q.page - 1) * q.pageSize,
       take: q.pageSize,
-      orderBy: { [q.sortBy || 'createdAt']: q.sortDir },
+      orderBy: listOrderBy(q, ['title', 'expiresAt', 'isActive', 'createdAt'], 'createdAt', 'desc'),
     }),
     prisma.announcement.count({ where }),
   ]);

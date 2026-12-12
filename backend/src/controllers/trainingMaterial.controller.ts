@@ -1,13 +1,16 @@
 import { Request, Response } from 'express';
 import { asyncHandler, sendSuccess, sendCreated, sendPaginated, AppError } from '../utils/response';
-import { paginationQuery, updateMaterialSchema } from '@izlearn/shared';
+import { BROWSER_PLAYABLE_VIDEO_EXTENSIONS, paginationQuery, parseMaterialStatusFilter, updateMaterialSchema } from '@izlearn/shared';
 import { hasAnyPermission, hasPermission } from '../utils/permissions';
 import { contentTypeForExt } from '../utils/fileUtils';
 import { streamDownload } from '../utils/fileDownload';
+import { sendVideoRange } from '../utils/videoRangeResponse';
 import { prisma } from '../config/prisma';
 import { getBool } from '../services/systemConfig.service';
 import * as svc from '../services/trainingMaterial.service';
 import * as viewSvc from '../services/materialView.service';
+import * as resumable from '../services/resumableUpload.service';
+import { createVideoTicket, VIDEO_TICKET_MAX_AGE_MS, videoCookieName } from '../utils/videoPlayback';
 
 /**
  * A "material manager" (can see every version) is anyone who can change material in the
@@ -34,6 +37,7 @@ export const list = asyncHandler(async (req: Request, res: Response) => {
     topicIds,
     fileType: typeof req.query.fileType === 'string' ? req.query.fileType : undefined,
     onlyCurrent: !manager,
+    status: parseMaterialStatusFilter(req.query.status),
   });
   sendPaginated(res, r.data, { page: r.page, pageSize: r.pageSize, total: r.total });
 });
@@ -45,6 +49,25 @@ export const get = asyncHandler(async (req: Request, res: Response) => {
     throw AppError.forbidden('Only the current version of this material is available.');
   }
   sendSuccess(res, material);
+});
+
+// --- Resumable uploads (large files sent in pieces; see resumableUpload.service) ---
+
+export const startResumableUpload = asyncHandler(async (req: Request, res: Response) => {
+  sendCreated(res, await resumable.startUpload(req.user!.id, req.body ?? {}), 'Upload started');
+});
+
+export const resumableUploadStatus = asyncHandler(async (req: Request, res: Response) => {
+  sendSuccess(res, resumable.uploadStatus(req.user!.id, req.params.uploadId));
+});
+
+export const appendResumableChunk = asyncHandler(async (req: Request, res: Response) => {
+  sendSuccess(res, await resumable.appendChunk(req.user!.id, req.params.uploadId, req.header('content-range'), req));
+});
+
+export const cancelResumableUpload = asyncHandler(async (req: Request, res: Response) => {
+  resumable.cancelUpload(req.user!.id, req.params.uploadId);
+  sendSuccess(res, null, 'Upload cancelled');
 });
 
 export const upload = asyncHandler(async (req: Request, res: Response) => {
@@ -141,6 +164,57 @@ export const acknowledgeInstruction = asyncHandler(async (req: Request, res: Res
   // }
 // }
 //
+
+/** Keep playback access aligned with the existing inline material download rules. */
+async function assertVideoAccess(req: Request) {
+  const material = await svc.getMaterial(req.params.id);
+  if (!BROWSER_PLAYABLE_VIDEO_EXTENSIONS.includes(material.fileType.toLowerCase())) {
+    throw AppError.badRequest('This material is not a playable video.');
+  }
+  if (canManageMaterials(req)) return material;
+  if (material.isObsolete || !material.isCurrentVersion) {
+    throw AppError.forbidden('Only the current version of this material is available.');
+  }
+  if (material.isInstruction) return material;
+  const topic = await prisma.trainingTopic.findFirst({ where: { id: material.topicId }, select: { status: true } });
+  if (!topic || topic.status !== 'PUBLISHED') throw AppError.forbidden('This material is not currently available.');
+  if (await getBool('material.lock_after_completion', false)) {
+    const completed = await prisma.trainingAssignment.findFirst({
+      where: { userId: req.user!.id, topicId: material.topicId, isDeleted: false, status: 'COMPLETED' },
+    });
+    if (completed) throw AppError.forbidden('Access to this material is locked after you have completed the training.');
+  }
+  return material;
+}
+
+/**
+ * Bearer-authenticated setup for the browser player. The same material-scoped ticket is set
+ * as an HttpOnly cookie (same-origin deployments) and returned for a cross-origin frontend,
+ * which appends it to the stream URL because the browser will not send the cookie there.
+ */
+export const createPlayback = asyncHandler(async (req: Request, res: Response) => {
+  await assertVideoAccess(req);
+  // Record one playback opening, not one download event per byte-range request.
+  await svc.downloadMaterial(req.params.id);
+  const path = `/api/materials/${encodeURIComponent(req.params.id)}/stream`;
+  const ticket = createVideoTicket(req.user!.id, req.user!.sessionId, req.params.id, req.user!.roleContext);
+  res.cookie(videoCookieName(req.params.id), ticket, {
+    httpOnly: true,
+    secure: req.secure,
+    sameSite: 'strict',
+    path,
+    maxAge: VIDEO_TICKET_MAX_AGE_MS,
+  });
+  res.setHeader('Cache-Control', 'no-store');
+  sendSuccess(res, { path, ticket });
+});
+
+/** Send requested bytes immediately; the browser can play and seek before downloading the file. */
+export const streamVideo = asyncHandler(async (req: Request, res: Response) => {
+  const material = await assertVideoAccess(req);
+  await sendVideoRange(req, res, material.filePath, material.fileType);
+});
+
 export const download = asyncHandler(async (req: Request, res: Response) => {
   // BUG-10: this endpoint serves BOTH the inline locked viewer (no flag) and explicit
   // file downloads (?download=1). View-only users may render inline but must not save

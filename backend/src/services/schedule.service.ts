@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '../config/prisma';
+import { listOrderBy } from '../utils/listSort';
 import { AppError } from '../utils/response';
 import { validateUpload, scanFileForVirus } from '../utils/fileUtils';
 import { getUploadLimitBytes } from './uploadPolicy.service';
@@ -58,7 +59,7 @@ export async function listSchedules(q: PaginationQuery, filter: ScheduleListFilt
       where,
       skip: (q.page - 1) * q.pageSize,
       take: q.pageSize,
-      orderBy: { [q.sortBy || 'scheduledDate']: q.sortDir },
+      orderBy: listOrderBy(q, ['scheduledDate', 'trainingType', 'venue', 'status', 'trainerName'], 'scheduledDate', 'desc'),
     }),
     prisma.trainingSchedule.count({ where }),
   ]);
@@ -313,7 +314,7 @@ export async function listOjtRecords(q: PaginationQuery, filter: { topicId?: str
       where,
       skip: (q.page - 1) * q.pageSize,
       take: q.pageSize,
-      orderBy: { [q.sortBy || 'evaluationDate']: q.sortDir },
+      orderBy: listOrderBy(q, ['evaluationDate', 'evaluationScore'], 'evaluationDate', 'desc'),
     }),
     prisma.ojtRecord.count({ where }),
   ]);
@@ -430,7 +431,7 @@ export async function listOfflineRecords(q: PaginationQuery, filter: { topicId?:
       where,
       skip: (q.page - 1) * q.pageSize,
       take: q.pageSize,
-      orderBy: { [q.sortBy || 'trainingDate']: q.sortDir },
+      orderBy: listOrderBy(q, ['trainingDate', 'trainerName', 'venue', 'durationMinutes'], 'trainingDate', 'desc'),
     }),
     prisma.offlineTrainingRecord.count({ where }),
   ]);

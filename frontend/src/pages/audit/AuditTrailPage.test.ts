@@ -17,7 +17,7 @@ describe('training exception audit change details', () => {
     });
 
     expect(summary).toContain('Status: Pending → Not Required');
-    expect(summary).toContain('Not Required Reason: ∅ → Role exception');
+    expect(summary).toContain('Not Required Reason: Not set → Role exception');
     expect(summary).not.toContain('User:');
     expect(summary).not.toContain('Assigned By:');
   });
@@ -40,7 +40,22 @@ describe('training exception audit change details', () => {
     });
 
     expect(summary).toContain('Status: Pending → Not Required');
-    expect(summary).toContain('Not Required Reason: ∅ → Role exception');
+    expect(summary).toContain('Not Required Reason: Not set → Role exception');
     expect(summary).not.toContain('User:');
+  });
+
+  it('shows access-role names and describes an e-signature without its ID', () => {
+    const roleId = '5fd35fd2-58b6-42ad-9020-c7ba0347fad6';
+    const roleChange = changeSummary({
+      ...baseEntry, action: 'PERMISSION_CHANGE', entityType: 'User',
+      newValue: { roleIds: [roleId] },
+    }, { user: () => undefined, dept: () => undefined, loc: () => undefined, role: (id) => id === roleId ? 'Supervisor' : undefined });
+    expect(roleChange).toBe('Roles: Supervisor');
+
+    const signature = changeSummary({
+      ...baseEntry, action: 'ESIGN', entityType: 'User',
+      newValue: { meaning: 'Approved', signatureId: '6bfe4052-e80a-49fe-9259-00c3ff58acb' },
+    });
+    expect(signature).toBe('Meaning: Approved; Electronic Signature: Recorded');
   });
 });

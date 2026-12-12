@@ -23,6 +23,7 @@ import { Button } from '@/components/ui/button';
 import { Input, Textarea, Field } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Badge } from '@/components/ui/badge';
+import { MaterialStatusBadge, materialStatusRank } from '@/components/common/MaterialStatusBadge';
 import { PageLoader } from '@/components/ui/spinner';
 import { useAuthStore } from '@/store/authStore';
 import { toast } from '@/store/uiStore';
@@ -295,8 +296,10 @@ export default function TopicDetailPage() {
     enabled: !!id && tab === 'history' && canViewHistory,
   });
   const { data: library } = useQuery({
-    queryKey: ['materials', 'library'],
-    queryFn: () => svc.materials.list({ pageSize: 200 }),
+    // Only Live files can be attached or used as a replacement (the server refuses the rest),
+    // so archived and awaiting-publish versions are not offered.
+    queryKey: ['materials', 'library', 'live'],
+    queryFn: () => svc.materials.list({ pageSize: 200, status: 'live' }),
     enabled: libraryOpen || !!replaceLibraryFor,
   });
   const { data: bundles } = useQuery({
@@ -679,12 +682,13 @@ export default function TopicDetailPage() {
   }
 
   const materialColumns: Column<Material>[] = [
-    { key: 'originalFileName', header: 'File', render: (r) => <span className="font-medium text-slate-800">{r.originalFileName}</span> },
-    { key: 'fileType', header: 'Type', render: (r) => <span className="uppercase">{r.fileType}</span> },
-    { key: 'version', header: 'Version', render: (r) => `v${r.version}` },
+    { key: 'originalFileName', header: 'File', sortKey: 'originalFileName', render: (r) => <span className="font-medium text-slate-800">{r.originalFileName}</span> },
+    { key: 'fileType', header: 'Type', sortKey: 'fileType', render: (r) => <span className="uppercase">{r.fileType}</span> },
+    { key: 'version', header: 'Version', sortKey: 'version', render: (r) => `v${r.version}` },
     {
       key: 'readTime',
       header: 'Read time',
+      sortKey: 'requiredViewSeconds',
       render: (r) => {
         const secs = r.requiredViewSeconds ?? 0;
         const label = secs > 0 ? `${Math.round((secs / 60) * 10) / 10} min` : '—';
@@ -695,7 +699,7 @@ export default function TopicDetailPage() {
         ) : label;
       },
     },
-    { key: 'isCurrentVersion', header: 'Current', render: (r) => (r.isCurrentVersion ? <Badge tone="APPROVED">Current</Badge> : <Badge tone="WAIVED">Old</Badge>) },
+    { key: 'status', header: 'Status', sortKey: 'status', sortValue: materialStatusRank, render: (r) => <MaterialStatusBadge material={r} /> },
     {
       key: 'actions',
       header: '',
@@ -741,14 +745,14 @@ export default function TopicDetailPage() {
   ];
 
   const questionColumns: Column<Question>[] = [
-    { key: 'questionText', header: 'Question', render: (r) => (
+    { key: 'questionText', header: 'Question', sortKey: 'questionText', render: (r) => (
       <span className="text-slate-800">
         {r.questionText}
         {r.pendingRemoval && <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-700">Pending removal</span>}
       </span>
     ) },
-    { key: 'questionType', header: 'Type', render: (r) => r.questionType.replace(/_/g, ' ') },
-    { key: 'isMandatory', header: 'Mandatory', render: (r) => (r.isMandatory ? <Badge tone="APPROVED">Yes</Badge> : <Badge tone="WAIVED">No</Badge>) },
+    { key: 'questionType', header: 'Type', sortKey: 'questionType', render: (r) => r.questionType.replace(/_/g, ' ') },
+    { key: 'isMandatory', header: 'Mandatory', sortKey: 'isMandatory', render: (r) => (r.isMandatory ? <Badge tone="APPROVED">Yes</Badge> : <Badge tone="WAIVED">No</Badge>) },
     {
       key: 'actions',
       header: '',
@@ -974,8 +978,8 @@ export default function TopicDetailPage() {
               <p className="mb-2 text-xs text-slate-500">These files are staged and go live when you click “Publish changes” (top of the page). Leaving this page does not commit them.</p>
               <DataTable<Material>
                 columns={[
-                  { key: 'originalFileName', header: 'File', render: (r) => <span className="font-medium text-slate-800">{r.originalFileName}</span> },
-                  { key: 'fileType', header: 'Type', render: (r) => <span className="uppercase">{r.fileType}</span> },
+                  { key: 'originalFileName', header: 'File', sortKey: 'originalFileName', render: (r) => <span className="font-medium text-slate-800">{r.originalFileName}</span> },
+                  { key: 'fileType', header: 'Type', sortKey: 'fileType', render: (r) => <span className="uppercase">{r.fileType}</span> },
                   {
                     key: 'replaces',
                     header: 'Change',
@@ -1024,9 +1028,9 @@ export default function TopicDetailPage() {
               <p className="mb-2 text-xs text-slate-500">Superseded files. The current version is shown under Active Materials above; full detail is also in the Version History tab.</p>
               <DataTable<Material>
                 columns={[
-                  { key: 'originalFileName', header: 'File', render: (r) => <span className="text-slate-700">{r.originalFileName}</span> },
-                  { key: 'fileType', header: 'Type', render: (r) => <span className="uppercase">{r.fileType}</span> },
-                  { key: 'version', header: 'Version', render: (r) => `v${r.version}` },
+                  { key: 'originalFileName', header: 'File', sortKey: 'originalFileName', render: (r) => <span className="text-slate-700">{r.originalFileName}</span> },
+                  { key: 'fileType', header: 'Type', sortKey: 'fileType', render: (r) => <span className="uppercase">{r.fileType}</span> },
+                  { key: 'version', header: 'Version', sortKey: 'version', render: (r) => `v${r.version}` },
                   { key: 'changeReason', header: 'Reason', render: (r) => r.changeReason || '—' },
                   { key: 'archivedAt', header: 'Superseded', render: (r) => (r.archivedAt ? formatDateTime(r.archivedAt) : '—') },
                   {
@@ -1135,8 +1139,8 @@ export default function TopicDetailPage() {
               <div className="mb-2 text-sm font-semibold uppercase text-amber-600">Pending Question Changes ({stagedQuestions.length})</div>
               <DataTable<Question>
                 columns={[
-                  { key: 'questionText', header: 'Question', render: (r) => <span className="text-slate-800">{r.questionText}</span> },
-                  { key: 'questionType', header: 'Type', render: (r) => r.questionType.replace(/_/g, ' ') },
+                  { key: 'questionText', header: 'Question', sortKey: 'questionText', render: (r) => <span className="text-slate-800">{r.questionText}</span> },
+                  { key: 'questionType', header: 'Type', sortKey: 'questionType', render: (r) => r.questionType.replace(/_/g, ' ') },
                   {
                     key: 'actions',
                     header: '',
