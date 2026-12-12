@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, XCircle, ArrowLeft, Clock, Printer } from 'lucide-react';
 import { PageHeader } from '@/components/common/PageHeader';
 import { printDocument } from '@/lib/printDocument';
+import { useAuthStore } from '@/store/authStore';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -261,6 +262,7 @@ function QuestionCard({ index, question, answer, onChange }: { index: number; qu
 }
 
 export default function TakeAssessmentPage() {
+  const canPrint = useAuthStore((s) => s.hasPermission)('assessments', 'print');
   const { topicId = '' } = useParams();
   const qc = useQueryClient();
   const [answers, setAnswers] = useState<Record<string, Answer>>({});
@@ -722,7 +724,7 @@ export default function TakeAssessmentPage() {
           description={
             `${(start.data?.topicNumber ?? start.data?.topicCode ?? topicNumber) ? `${start.data?.topicNumber ?? start.data?.topicCode ?? topicNumber} – ` : ''}${start.data?.topicTitle ?? topicTitle ?? ''}`
           }
-          actions={
+          actions={canPrint &&
             <Button variant="outline" onClick={printResult}>
               <Printer className="h-4 w-4" /> Print
             </Button>
@@ -967,7 +969,12 @@ export default function TakeAssessmentPage() {
             </CardContent>
           </Card>
         ) : (
-          <div className="grid gap-4 lg:grid-cols-[260px_1fr]">
+          // minmax(0,1fr), not 1fr: a bare 1fr track is at least as wide as its content. With a
+          // PDF whose later pages are wider than page 1, the overflowing page widened the column,
+          // which raised the viewer's fit-width scale, which widened the page again — the runaway
+          // 1600–3000% zoom. The viewer now guards itself (contain: inline-size); this keeps the
+          // column honest too, below lg as well (grid-cols-1 + min-w-0 on the viewer column).
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-[260px_minmax(0,1fr)]">
             {/* A1: left chapter list */}
             <div className="space-y-1.5">
               <div className="px-1 text-xs font-semibold uppercase tracking-wide text-slate-400">Chapters</div>
@@ -1018,10 +1025,10 @@ export default function TakeAssessmentPage() {
             </div>
 
             {/* viewer */}
-            <div>
+            <div className="min-w-0">
               {active && (
-                <Card>
-                  <CardContent>
+                <Card className="min-w-0">
+                  <CardContent className="min-w-0">
                     <InlineFileViewer
                       materialId={active.materialId}
                       fileName={active.originalFileName}

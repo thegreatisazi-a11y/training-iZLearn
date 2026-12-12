@@ -3,21 +3,22 @@ import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, XCircle } from 'lucide-react';
 import { PageHeader } from '@/components/common/PageHeader';
+import { ExportMenu } from '@/components/common/ExportMenu';
 import { DataTable, type Column } from '@/components/common/DataTable';
 import { ESignatureModal, type ESignaturePayload } from '@/components/common/ESignatureModal';
-import { ReasonForChangeDialog } from '@/components/common/ReasonForChangeDialog';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Dialog } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Select } from '@/components/ui/select';
 import { Badge } from '@/components/ui/badge';
+import { Tabs } from '@/components/ui/tabs';
 import { PageLoader } from '@/components/ui/spinner';
 import { useAuthStore } from '@/store/authStore';
 import { svc } from '@/services';
 import { apiError } from '@/lib/axios';
 import { toast } from '@/store/uiStore';
 import { formatDateTime } from '@/lib/format';
-import { printDocument } from '@/lib/printDocument';
+import { printDocument, downloadDocumentPdf } from '@/lib/printDocument';
 
 interface ReviewDetail {
   questionId: string;
@@ -100,6 +101,8 @@ interface ManagedAttempt extends Attempt {
   userId: string;
   userFullName?: string | null;
   employeeId?: string | null;
+  /** A pass issues a certificate automatically, best-effort; false means it is missing. */
+  hasCertificate?: boolean;
 }
 
 /** BUG-04: "TT-001 – Title" (falls back gracefully when either part is missing). */
@@ -209,10 +212,18 @@ function AttemptReviewDialog({ id, onClose }: { id: string | null; onClose: () =
 export default function AssessmentsPage() {
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const canManage = useAuthStore((s) => s.hasPermission)('assessments', 'write');
+  // Blocked assignments + Unblock: "Unblock / Grant Retake" (assessments:approve), scoped by
+  // the API to direct reports or, with View All Attempts, everyone.
+  const canManage = useAuthStore((s) => s.hasPermission)('assessments', 'approve');
+  const canPrint = useAuthStore((s) => s.hasPermission)('assessments', 'print');
+  const canExport = useAuthStore((s) => s.hasPermission)('assessments', 'export');
   // S1: the "Team Assessments" view (others' attempts) is gated on its own permission;
   // scope within it (team vs all) is enforced server-side by role.
-  const canViewOthers = useAuthStore((s) => s.hasPermission)('assessments', 'view_others' as never);
+  const canViewOthers = useAuthStore((s) => s.hasPermission('assessments', 'view_others') || s.hasPermission('assessments', 'view_all'));
+  // "Generate Certificate" (certificates:create): issue a missing certificate for someone
+  // else's passed attempt. The server also checks the Certificates scope and the e-signature.
+  const canGenerateCertificate = useAuthStore((s) => s.hasPermission)('certificates', 'create');
+  const [certificateTarget, setCertificateTarget] = useState<ManagedAttempt | null>(null);
 
   const mine = useQuery({ queryKey: ['assessments', 'mine'], queryFn: () => svc.assessments.listMine() as unknown as Promise<Attempt[]> });
   // Item B: the "Start Assessment" dropdown is built from the user's ASSIGNMENTS so it can
@@ -220,7 +231,7 @@ export default function AssessmentsPage() {
   const myTrainings = useQuery({ queryKey: ['my-trainings'], queryFn: () => svc.assignments.mine() as unknown as Promise<MyTraining[]> });
   const blocked = useQuery({
     queryKey: ['assignments', 'blocked'],
-    queryFn: () => svc.assignments.list({ status: 'BLOCKED', pageSize: 200 }),
+    queryFn: () => svc.assessments.listBlocked({ pageSize: 200 }),
     enabled: canManage,
   });
 
@@ -247,9 +258,10 @@ export default function AssessmentsPage() {
   const [selectedTopic, setSelectedTopic] = useState('');
   const selectedPassed = passedTopicIds.has(selectedTopic);
 
-  // Unblock flow: e-signature first, then capture the reason for change.
+  // Unblock: ONE signing dialog that also takes the reason. (It used to be two steps, but the
+  // signature dialog closes itself after signing, which cleared the target before the reason
+  // step could open — so the request was never sent.)
   const [unblockTarget, setUnblockTarget] = useState<BlockedAssignment | null>(null);
-  const [signature, setSignature] = useState<ESignaturePayload | null>(null);
   // View a completed attempt's questions & answers.
   const [reviewId, setReviewId] = useState<string | null>(null);
   // Item 3: attempts of others the requester may view/download (team for a supervisor,
@@ -260,6 +272,16 @@ export default function AssessmentsPage() {
     enabled: canViewOthers, // avoid a 403 for trainees (route now requires view_others)
   });
   const managedRows = managed.data ?? [];
+  const blockedRows = (blocked.data?.data ?? []) as unknown as BlockedAssignment[];
+  // One tab per list, shown only to those who can use it (as on Certificates), with counts so
+  // pending work — a blocked learner waiting on an unblock — is visible without opening it.
+  type AssessmentTab = 'mine' | 'team' | 'blocked';
+  const [tab, setTab] = useState<AssessmentTab>('mine');
+  const tabs = [
+    { key: 'mine', label: `My Assessments${mine.data ? ` (${mine.data.length})` : ''}` },
+    ...(canViewOthers ? [{ key: 'team', label: `Team Assessments${managed.data ? ` (${managedRows.length})` : ''}` }] : []),
+    ...(canManage ? [{ key: 'blocked', label: `Blocked Assignments${blocked.data ? ` (${blocked.data.total ?? blockedRows.length})` : ''}` }] : []),
+  ];
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
 
   // Item 3: "Download" asks the server to render the attempt as a PDF. The answer key is
@@ -281,7 +303,6 @@ export default function AssessmentsPage() {
       qc.invalidateQueries({ queryKey: ['assignments', 'blocked'] });
       toast.success('Assignment unblocked.');
     },
-    onError: (e) => toast.error(apiError(e)),
   });
 
   const mineColumns: Column<Attempt>[] = [
@@ -305,9 +326,9 @@ export default function AssessmentsPage() {
             <Button size="sm" variant="outline" onClick={() => setReviewId(r.id)}>
               View Test
             </Button>
-            <Button size="sm" variant="outline" disabled={downloadingId === r.id} onClick={() => downloadReview(r.id)}>
+            {canPrint && <Button size="sm" variant="outline" disabled={downloadingId === r.id} onClick={() => downloadReview(r.id)}>
               {downloadingId === r.id ? 'Preparing…' : 'Print'}
-            </Button>
+            </Button>}
           </div>
         ) : null,
     },
@@ -330,9 +351,15 @@ export default function AssessmentsPage() {
           <Button size="sm" variant="outline" onClick={() => setReviewId(r.id)}>
             View Test
           </Button>
-          <Button size="sm" variant="outline" disabled={downloadingId === r.id} onClick={() => downloadReview(r.id)}>
+          {canPrint && <Button size="sm" variant="outline" disabled={downloadingId === r.id} onClick={() => downloadReview(r.id)}>
             {downloadingId === r.id ? 'Preparing…' : 'Print'}
-          </Button>
+          </Button>}
+          {/* Not offered when the course has since been deleted: a certificate is built from it. */}
+          {canGenerateCertificate && r.isPassed && r.hasCertificate === false && !!r.topicTitle && (
+            <Button size="sm" onClick={() => setCertificateTarget(r)}>
+              Generate certificate
+            </Button>
+          )}
         </div>
       ),
     },
@@ -346,7 +373,7 @@ export default function AssessmentsPage() {
       key: 'actions',
       header: '',
       render: (r) => (
-        <Button size="sm" variant="outline" onClick={() => { setUnblockTarget(r); setSignature(null); }}>
+        <Button size="sm" variant="outline" onClick={() => setUnblockTarget(r)}>
           Unblock
         </Button>
       ),
@@ -355,8 +382,20 @@ export default function AssessmentsPage() {
 
   return (
     <div>
-      <PageHeader title="Assessments" description="Take assigned assessments and review your attempts." />
+      <PageHeader title="Assessments" description="Take assigned assessments and review your attempts."
+        actions={canExport && <ExportMenu formats={['csv', 'excel', 'pdf']} onSelect={(format) => {
+          if (format === 'pdf') return void downloadDocumentPdf('assessments-export');
+          void svc.tableExport('assessments', {}, format === 'excel' ? 'xlsx' : 'csv').catch((e) => toast.error(apiError(e)));
+        }} />} />
 
+      {tabs.length > 1 && (
+        <div className="mb-4">
+          <Tabs tabs={tabs} value={tab} onChange={(k) => setTab(k as AssessmentTab)} />
+        </div>
+      )}
+
+      {tab === 'mine' && (
+      <>
       <Card className="mb-6">
         <CardHeader>
           <CardTitle>Start an Assessment</CardTitle>
@@ -375,49 +414,61 @@ export default function AssessmentsPage() {
         </CardContent>
       </Card>
 
-      <div className="mb-6">
-        <h2 className="mb-2 text-sm font-semibold uppercase text-slate-500">My Assessments</h2>
-        <DataTable columns={mineColumns} rows={mine.data ?? []} loading={mine.isLoading} emptyText="You have not attempted any assessments yet." />
-      </div>
-
-      {/* Item 3: team members' (supervisor) or everyone's (admin/coordinator) completed
-          tests — view & download. Hidden when there are none the requester may access. */}
-      {managedRows.length > 0 && (
-        <div className="mb-6">
-          <h2 className="mb-2 text-sm font-semibold uppercase text-slate-500">Team Assessments</h2>
-          <DataTable columns={managedColumns} rows={managedRows} loading={managed.isLoading} emptyText="No completed assessments." />
-        </div>
+      <DataTable columns={mineColumns} rows={mine.data ?? []} loading={mine.isLoading} emptyText="You have not attempted any assessments yet." />
+      </>
       )}
 
-      {canManage && (
-        <div>
-          <h2 className="mb-2 text-sm font-semibold uppercase text-slate-500">Blocked Assignments</h2>
-          <DataTable columns={blockedColumns} rows={(blocked.data?.data ?? []) as unknown as BlockedAssignment[]} loading={blocked.isLoading} emptyText="No blocked assignments." />
-        </div>
+      {/* Item 3: team members' (supervisor) or everyone's (admin/coordinator) completed tests. */}
+      {tab === 'team' && canViewOthers && (
+        <DataTable columns={managedColumns} rows={managedRows} loading={managed.isLoading} emptyText="No completed assessments in your scope." />
+      )}
+
+      {tab === 'blocked' && canManage && (
+        <DataTable columns={blockedColumns} rows={blockedRows} loading={blocked.isLoading} emptyText="No blocked assignments in your scope." />
       )}
 
       {/* View a completed attempt's questions & answers (passed or failed). */}
       <AttemptReviewDialog id={reviewId} onClose={() => setReviewId(null)} />
 
-      {/* Step 1: electronic signature. */}
+      {/* Generate a missing certificate: reason + e-signature in one step. */}
       <ESignatureModal
-        open={!!unblockTarget && !signature}
+        open={!!certificateTarget}
+        onClose={() => setCertificateTarget(null)}
+        title={certificateTarget
+          ? `Sign to generate the certificate for ${certificateTarget.userFullName ?? 'this employee'} — ${topicLabel(certificateTarget.topicNumber, certificateTarget.topicTitle, certificateTarget.topicId)}`
+          : 'Sign to generate certificate'}
+        defaultMeaning="Approved"
+        requireReason
+        onConfirm={async (sig) => {
+          if (!certificateTarget) return;
+          const { reason, ...signature } = sig;
+          const cert = (await svc.certificates.issue({
+            attemptId: certificateTarget.id,
+            reasonForChange: (reason ?? '').trim(),
+            signature,
+          })) as { certificateNumber?: string };
+          await Promise.all([
+            qc.invalidateQueries({ queryKey: ['assessments', 'managed'] }),
+            qc.invalidateQueries({ queryKey: ['certificates'] }),
+          ]);
+          toast.success(`Certificate ${cert.certificateNumber ?? ''} generated.`.replace('  ', ' '));
+          setCertificateTarget(null);
+        }}
+      />
+
+      {/* Unblock: reason + e-signature, then the request — errors stay in the dialog. */}
+      <ESignatureModal
+        open={!!unblockTarget}
         onClose={() => setUnblockTarget(null)}
         defaultMeaning="Approved"
-        title="Sign to Unblock Assignment"
-        onConfirm={async (sig) => setSignature(sig)}
-      />
-      {/* Step 2: reason for change, then submit. */}
-      <ReasonForChangeDialog
-        open={!!unblockTarget && !!signature}
-        onClose={() => { setUnblockTarget(null); setSignature(null); }}
-        title="Reason for Unblocking"
-        onConfirm={async (reason) => {
-          if (unblockTarget && signature) {
-            await unblockMutation.mutateAsync({ assignmentId: unblockTarget.id, reasonForChange: reason, sig: signature });
-            setUnblockTarget(null);
-            setSignature(null);
-          }
+        requireReason
+        title={unblockTarget
+          ? `Sign to unblock ${unblockTarget.userFullName ?? 'this learner'} — ${topicLabel(unblockTarget.topicNumber, unblockTarget.topicTitle, unblockTarget.topicId)}`
+          : 'Sign to unblock assignment'}
+        onConfirm={async (sig) => {
+          if (!unblockTarget) return;
+          const { reason, ...signature } = sig;
+          await unblockMutation.mutateAsync({ assignmentId: unblockTarget.id, reasonForChange: (reason ?? '').trim(), sig: signature });
         }}
       />
     </div>

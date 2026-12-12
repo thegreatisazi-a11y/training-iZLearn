@@ -6,7 +6,10 @@ import * as storage from './storage.service';
 import { generateCertificateNumber } from '../utils/certificateNumber';
 import { formatDate } from '../utils/dateUtils';
 import { escapeHtml } from '../utils/reportHeader';
-import { hasOrgWideScope } from '../utils/accessScope';
+import type { Request } from 'express';
+import { hasPermission } from '../utils/permissions';
+import { assertInTeamScope, teamScope } from '../utils/dataScope';
+import { signFromRequest } from './eSignature.service';
 import type { PermissionMatrix } from '@izlearn/shared';
 import { getOrgInfo } from './systemConfig.service';
 import { getDefaultTemplate } from './certificateTemplate.service';
@@ -158,6 +161,41 @@ export async function issueForAttempt(attemptId: string) {
   return cert;
 }
 
+/**
+ * Manual issue (`POST /certificates/issue`, certificates:create). `issueForAttempt` itself
+ * is the system's automatic issue on a pass and checks nothing about the caller; this is
+ * the only path a person can trigger, so it adds what that path was missing:
+ *  - the attempt's owner must be within the issuer's Certificates scope (View Team /
+ *    View All Certificates) — the toggle alone used to reach anyone's attempt;
+ *  - you cannot issue your own certificate (a pass issues it automatically; if that
+ *    failed, someone else re-issues it);
+ *  - a reason and an e-signature, as for every other controlled act.
+ */
+export async function issueForAttemptManually(attemptId: string, req: Request) {
+  const requester = req.user!;
+  const attempt = await prisma.assessmentAttempt.findUnique({ where: { id: attemptId }, select: { id: true, userId: true, isPassed: true } });
+  if (!attempt) throw AppError.notFound('Attempt not found');
+  if (attempt.userId === requester.id) {
+    throw AppError.forbidden('You cannot issue a certificate for your own attempt. It is issued automatically when you pass.');
+  }
+  await assertInTeamScope(requester, 'certificates', attempt.userId, 'view_others', 'This employee is outside your Certificates scope.');
+  if (!attempt.isPassed) throw AppError.badRequest('A certificate can only be issued for a passed attempt.');
+
+  const existing = await prisma.certificate.findFirst({ where: { attemptId, isDeleted: false } });
+  if (existing) return existing;
+
+  const signatureId = await signFromRequest(req, 'AssessmentAttempt', attemptId, 'Approved');
+  const cert = await issueForAttempt(attemptId);
+  await recordEvent({
+    action: 'CERTIFICATE_ISSUED_MANUALLY',
+    entityType: 'Certificate',
+    entityId: cert.id,
+    newValue: { certificateNumber: cert.certificateNumber, attemptId, userId: attempt.userId, signatureId },
+    reasonForChange: (req.body?.reasonForChange as string | undefined) ?? null,
+  });
+  return cert;
+}
+
 export async function listCertificates(filters: { userId?: string }) {
   const rows = await prisma.certificate.findMany({
     where: { isDeleted: false, ...(filters.userId ? { userId: filters.userId } : {}) },
@@ -176,10 +214,11 @@ export async function listCertificates(filters: { userId?: string }) {
 }
 
 /**
- * R3: who may view WHOSE certificates in the "Other Certificates" view.
- *   - certificates:view_all (or org-wide team scope) → everyone's.
- *   - otherwise → only their direct reports'.
- * (Access to the view itself is gated by certificates:view_others on the route.)
+ * R3: who may view WHOSE certificates (other than their own).
+ *   - certificates:view_all    → everyone's;
+ *   - certificates:view_others → their direct reports';
+ *   - neither                  → nobody else's.
+ * My Team org-wide no longer implies it (docs/PERMISSIONS_V2.md).
  *
  * Was keyed on the role NAMES 'SUPER_ADMIN' / 'supervisor' — a string match that both
  * hid the rule from Roles & Access Control and broke for any renamed or custom role.
@@ -189,11 +228,27 @@ export async function certificateViewerScope(
   // site and scoped EVERY viewer to their direct reports, admins included.
   requester: { id: string; roleNames: string[]; permissions: PermissionMatrix },
 ): Promise<{ canSeeAll: boolean; teamUserIds: string[] }> {
-  const canSeeAll =
-    hasOrgWideScope(requester.permissions, 'certificates') || hasOrgWideScope(requester.permissions, 'team');
-  if (canSeeAll) return { canSeeAll: true, teamUserIds: [] };
-  const reports = await prisma.user.findMany({ where: { supervisorId: requester.id, isDeleted: false }, select: { id: true } });
-  return { canSeeAll: false, teamUserIds: reports.map((r) => r.id) };
+  const scope = await teamScope(requester, 'certificates', 'view_others');
+  return scope.all ? { canSeeAll: true, teamUserIds: [] } : { canSeeAll: false, teamUserIds: scope.userIds };
+}
+
+/**
+ * May the requester see this certificate? Their own always; someone else's only within
+ * their Certificates scope. `forDownload` additionally needs Print Certificates.
+ */
+export async function assertCanAccessCertificate(
+  requester: { id: string; roleNames: string[]; permissions: PermissionMatrix },
+  cert: { userId: string },
+  forDownload = false,
+): Promise<void> {
+  if (cert.userId === requester.id) return;
+  const scope = await certificateViewerScope(requester);
+  if (!scope.canSeeAll && !scope.teamUserIds.includes(cert.userId)) {
+    throw AppError.forbidden('This certificate is outside your Certificates scope.');
+  }
+  if (forDownload && !hasPermission(requester.permissions, 'certificates', 'print')) {
+    throw AppError.forbidden('Print Certificates permission is required to download another employee’s certificate.');
+  }
 }
 
 /** R3: certificates of OTHER users the requester may view (team for a supervisor, all

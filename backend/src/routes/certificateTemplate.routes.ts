@@ -15,17 +15,16 @@ const router = Router();
 router.use(authenticate);
 
 // Certificate Templates are their own permission module now (split from Certificates)
-// so the menu item / manager can be granted independently.
-const canRead = requirePermission('certificateTemplates', 'view');
-const canWrite = requirePermission('certificateTemplates', 'edit');
+// so the menu item / manager can be granted independently. Create (and duplicate) and
+// edit are separate toggles.
 
-router.get('/', canRead, c.list);
-router.post('/', canWrite, validate(certificateTemplateSchema), c.create);
-router.get('/:id', canRead, c.get);
-router.put('/:id', canWrite, validate(updateCertificateTemplateSchema), c.update);
-router.delete('/:id', canWrite, c.remove);
-router.post('/:id/set-default', canWrite, c.setDefault);
-router.post('/:id/preview', canRead, c.preview);
-router.post('/:id/duplicate', canWrite, c.duplicate);
+router.get('/', requirePermission('certificateTemplates', 'view'), c.list);
+router.post('/', requirePermission('certificateTemplates', 'create'), validate(certificateTemplateSchema), c.create);
+router.get('/:id', requirePermission('certificateTemplates', 'view'), c.get);
+router.put('/:id', requirePermission('certificateTemplates', 'edit'), validate(updateCertificateTemplateSchema), c.update);
+router.delete('/:id', requirePermission('certificateTemplates', 'edit'), c.remove);
+router.post('/:id/set-default', requirePermission('certificateTemplates', 'edit'), c.setDefault);
+router.post('/:id/preview', requirePermission('certificateTemplates', 'view'), c.preview);
+router.post('/:id/duplicate', requirePermission('certificateTemplates', 'create'), c.duplicate);
 
 export default router;

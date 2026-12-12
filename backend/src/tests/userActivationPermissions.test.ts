@@ -30,13 +30,14 @@ it.each(['activate', 'deactivate'])('blocks %s when Users approval is off, even 
 });
 
 it('allows Users deactivation independently of User Requests approval', async () => {
-  mockPermissions = { userManagement: { approve: true }, userRequests: { approve: false } };
+  // view_all: activation is also limited to the Users scope (catalog v2).
+  mockPermissions = { userManagement: { approve: true, view_all: true }, userRequests: { approve: false } };
   expect((await request(app).post('/users/target/deactivate').send({ reasonForChange: 'Permission regression check' })).status).toBe(200);
   expect(deactivateUser).toHaveBeenCalledTimes(1);
 });
 
 it('honours a Users approval grant from another active role', async () => {
-  mockPermissions = mergePermissions([{ userManagement: { approve: false } } as any, { userManagement: { approve: true } } as any]);
+  mockPermissions = mergePermissions([{ userManagement: { approve: false, view_all: true } } as any, { userManagement: { approve: true } } as any]);
   expect((await request(app).post('/users/target/deactivate').send({ reasonForChange: 'Permission regression check' })).status).toBe(200);
 });
 
@@ -46,7 +47,8 @@ it('persists Users approval as false when its switch is saved off while editing 
   (prisma.role.update as jest.Mock).mockImplementation(async ({ data }) => ({ id: 'role', ...data }));
   await updateRole('role', { permissions: { userManagement: { view: true, edit: true, approve: false } }, reasonForChange: 'Remove activation permission' } as any, { user: { id: 'admin' } } as any);
   expect(prisma.role.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({
-    permissions: { userManagement: expect.objectContaining({ edit: true, write: true, approve: false }) },
+    // Stored canonically over the whole catalog since catalog v2.
+    permissions: expect.objectContaining({ userManagement: expect.objectContaining({ edit: true, write: true, approve: false }) }),
   }) }));
 });
 

@@ -9,7 +9,7 @@ import { createJDSchema, updateJDSchema, jdTransitionSchema, jdTemplateSchema, u
 const router = Router();
 router.use(authenticate);
 
-router.get('/', requirePermission('jobDescription', 'read'), c.list);
+router.get('/', requirePermission('jobDescription', 'view'), c.list);
 router.get('/form-lookups', c.formLookups);
 router.get('/assignment-check', requirePermission('jobDescription', 'assign'), c.assignmentCheck);
 // CR-50: a user's own JD + self-acknowledge are self-scoped (no module read needed).
@@ -21,18 +21,18 @@ router.get('/mine/history', c.mineHistory);
 router.post('/assign-functional-role', requirePermission('jobDescription', 'assign'), validate(assignFunctionalRoleSchema), c.assignFunctionalRole);
 // I4/I5: assign a JD to a user from a template (editable copy), approved on create.
 router.post('/assign-from-template', requirePermission('jobDescription', 'assign'), validate(assignJDFromTemplateSchema), c.assignFromTemplate);
-router.get('/templates', requirePermission('jobDescription', 'read'), c.listTemplates);
+router.get('/templates', requirePermission('jobDescription', 'view'), c.listTemplates);
 // Must precede GET '/:id' so "templates" isn't captured as an id. (L-J9)
-router.get('/templates/:id', requirePermission('jobDescription', 'read'), c.getTemplate);
-router.get('/templates/:id/history', requirePermission('jobDescription', 'read'), c.templateHistory);
+router.get('/templates/:id', requirePermission('jobDescription', 'view'), c.getTemplate);
+router.get('/templates/:id/history', requirePermission('jobDescription', 'view'), c.templateHistory);
 router.post('/templates', requirePermission('jobDescription', 'create'), validate(jdTemplateSchema), c.createTemplate);
 router.patch('/templates/:id', requirePermission('jobDescription', 'edit'), requireReasonForChange, validate(updateJDTemplateSchema), c.updateTemplate);
-router.get('/user/:userId/history', requirePermission('jobDescription', 'read'), c.history);
+router.get('/user/:userId/history', requirePermission('jobDescription', 'view'), c.history);
 // Team JD view — gated on the team module ("View team"); owner/supervisor/admin
 // scope is enforced in the service (mirrors the CV team-view rule).
-router.get('/user/:userId', requirePermission('team', 'view'), c.userJDs);
+router.get('/user/:userId', requirePermission('jobDescription', 'view'), c.userJDs);
 router.post('/from-template', requirePermission('jobDescription', 'assign'), c.fromTemplate);
-router.get('/:id', requirePermission('jobDescription', 'read'), c.get);
+router.get('/:id', requirePermission('jobDescription', 'view'), c.get);
 router.post('/', requirePermission('jobDescription', 'assign'), validate(createJDSchema), c.create);
 router.patch('/:id', requirePermission('jobDescription', 'assign'), requireReasonForChange, validate(updateJDSchema), c.update);
 router.post('/:id/revise-from-history', requirePermission('jobDescription', 'assign'), requireReasonForChange, validate(updateJDSchema), c.reviseFromHistory);

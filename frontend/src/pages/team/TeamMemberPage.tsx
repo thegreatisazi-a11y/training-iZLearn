@@ -118,6 +118,11 @@ export default function TeamMemberPage() {
   const qc = useQueryClient();
   const canApprove = useAuthStore((s) => s.hasPermission)('team', 'approve');
   const canManageException = useAuthStore((s) => s.hasPermission)('team', 'mark_not_required');
+  // Other people's JD / CV are their own modules' toggles (catalog v2), not My Team's.
+  const canViewJD = useAuthStore((s) => s.hasPermission)('jobDescription', 'view');
+  const canPrintJD = useAuthStore((s) => s.hasPermission)('jobDescription', 'print');
+  const canViewCV = useAuthStore((s) => s.hasPermission)('cv', 'view');
+  const canPrintCV = useAuthStore((s) => s.hasPermission)('cv', 'print');
 
   const [decision, setDecision] = useState<{ open: boolean; kind: 'APPROVE' | 'REJECT'; row?: RetakeRow }>({ open: false, kind: 'APPROVE' });
   const [exception, setException] = useState<{ row: AssignmentRow; restore: boolean } | null>(null);
@@ -142,10 +147,10 @@ export default function TeamMemberPage() {
     queryFn: () => svc.cv.user(userId) as unknown as Promise<{ header: CvHeader; cv: CvData | null }>,
     enabled: !!userId && cvOpen,
   });
-  const { data: depts } = useQuery({ queryKey: ['departments', 'all'], queryFn: () => svc.departments.list({ pageSize: 200 }), enabled: jdOpen });
-  const { data: desigs } = useQuery({ queryKey: ['designations', 'all'], queryFn: () => svc.master.listDesignations({ pageSize: 200 }), enabled: jdOpen });
-  const deptName = useMemo(() => new Map(((depts?.data ?? []) as { id: string; name: string }[]).map((d) => [d.id, d.name])), [depts]);
-  const roleName = useMemo(() => new Map(((desigs?.data ?? []) as { id: string; displayName: string }[]).map((d) => [d.id, d.displayName])), [desigs]);
+  // Names for the JD view come from My Team's own lookup (no Master Setup access needed).
+  const { data: org } = useQuery({ queryKey: ['lookups', 'team-org'], queryFn: () => svc.lookups.org('team'), enabled: jdOpen });
+  const deptName = useMemo(() => new Map((org?.departments ?? []).map((d) => [d.id, d.name])), [org]);
+  const roleName = useMemo(() => new Map((org?.designations ?? []).map((d) => [d.id, d.name])), [org]);
 
   const decideMutation = useMutation({
     mutationFn: ({ id, body }: { id: string; body: unknown }) => svc.retake.decide(id, body),
@@ -291,12 +296,16 @@ export default function TeamMemberPage() {
         description={data?.user.employeeId ? `Employee ID: ${data.user.employeeId}` : undefined}
         actions={
           <div className="flex gap-2">
-            <Button variant="outline" onClick={() => setJdOpen(true)}>
-              <FileText className="h-4 w-4" /> View Job Description
-            </Button>
-            <Button variant="outline" onClick={() => setCvOpen(true)}>
-              <UserCircle className="h-4 w-4" /> View CV
-            </Button>
+            {canViewJD && (
+              <Button variant="outline" onClick={() => setJdOpen(true)}>
+                <FileText className="h-4 w-4" /> View Job Description
+              </Button>
+            )}
+            {canViewCV && (
+              <Button variant="outline" onClick={() => setCvOpen(true)}>
+                <UserCircle className="h-4 w-4" /> View CV
+              </Button>
+            )}
           </div>
         }
       />
@@ -388,13 +397,15 @@ export default function TeamMemberPage() {
                     <div className="flex items-center gap-2">
                       <Badge tone={jd.status}>{jd.status.replace(/_/g, ' ')}</Badge>
                       <span className="rounded bg-white px-2 py-0.5 text-xs font-medium text-slate-600 ring-1 ring-slate-200">Version v{jd.version}</span>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => void printDocument('job-description', { id: jd.id })}
-                      >
-                        <Printer className="h-4 w-4" /> Print
-                      </Button>
+                      {canPrintJD && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => void printDocument('job-description', { id: jd.id })}
+                        >
+                          <Printer className="h-4 w-4" /> Print
+                        </Button>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -425,13 +436,15 @@ export default function TeamMemberPage() {
         footer={
           <>
             {/* Download the CV as a print-to-PDF, mirroring the JD "Print" action above. */}
-            <Button
-              variant="outline"
-              disabled={!cvData?.cv}
-              onClick={() => void printDocument('cv', { userId })}
-            >
-              <Printer className="h-4 w-4" /> Print CV
-            </Button>
+            {canPrintCV && (
+              <Button
+                variant="outline"
+                disabled={!cvData?.cv}
+                onClick={() => void printDocument('cv', { userId })}
+              >
+                <Printer className="h-4 w-4" /> Print CV
+              </Button>
+            )}
             <Button onClick={() => setCvOpen(false)}>Close</Button>
           </>
         }

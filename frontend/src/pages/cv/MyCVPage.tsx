@@ -123,8 +123,10 @@ function formPayload(form: FormState): UpsertCvInput {
 /** CV version history — submitted versions (reconstructed from the audit trail);
  *  open/print any older version in the same format as the current one. */
 function CvHistoryDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const canPrint = useAuthStore((s) => s.hasPermission)('cv', 'print');
-  const canExport = useAuthStore((s) => s.hasPermission)('cv', 'export');
+  // Your OWN record is always printable/exportable (docs/PERMISSIONS_V2.md); the CV / JD
+  // print and export toggles govern other people's records only. The API agrees (isOwn).
+  const canPrint = true;
+  const canExport = true;
   const { data, isLoading } = useQuery({
     queryKey: ['my-cv-history'],
     queryFn: () => svc.cv.mineHistory() as unknown as Promise<{ header: CvHeader; versions: { version: number | null; updatedAt: string; cv: CvData }[] }>,
@@ -160,8 +162,10 @@ function CvHistoryDialog({ open, onClose }: { open: boolean; onClose: () => void
 }
 
 export default function MyCVPage() {
-  const canPrint = useAuthStore((s) => s.hasPermission)('cv', 'print');
-  const canExport = useAuthStore((s) => s.hasPermission)('cv', 'export');
+  // Your OWN record is always printable/exportable (docs/PERMISSIONS_V2.md); the CV / JD
+  // print and export toggles govern other people's records only. The API agrees (isOwn).
+  const canPrint = true;
+  const canExport = true;
   const qc = useQueryClient();
   const [form, setForm] = useState<FormState>(emptyForm());
   const [editing, setEditing] = useState(false); // C1: read-only until Edit is clicked

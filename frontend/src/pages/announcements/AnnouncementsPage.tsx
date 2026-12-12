@@ -2,6 +2,8 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import { PageHeader } from '@/components/common/PageHeader';
+import { ExportMenu } from '@/components/common/ExportMenu';
+import { printDocument, downloadDocumentPdf } from '@/lib/printDocument';
 import { DataTable, type Column } from '@/components/common/DataTable';
 import { ReasonForChangeDialog } from '@/components/common/ReasonForChangeDialog';
 import { Card, CardContent } from '@/components/ui/card';
@@ -31,7 +33,14 @@ const EMPTY_FORM = { title: '', content: '', targetRoles: [] as string[], expire
 
 export default function AnnouncementsPage() {
   const qc = useQueryClient();
-  const canManage = useAuthStore((s) => s.hasPermission)('announcements', 'write');
+  // Each button follows its own toggle (catalog v2); the Manage list shows for any of them.
+  const can = useAuthStore((s) => s.hasPermission);
+  const canCreate = can('announcements', 'create');
+  const canEdit = can('announcements', 'edit');
+  const canArchive = can('announcements', 'archive');
+  const canManage = canCreate || canEdit || canArchive;
+  const canPrint = can('announcements', 'print');
+  const canExport = can('announcements', 'export');
 
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
@@ -51,7 +60,8 @@ export default function AnnouncementsPage() {
     queryFn: () => svc.announcements.list(params),
     enabled: canManage,
   });
-  const roles = useQuery({ queryKey: ['roles', 'all'], queryFn: () => svc.roles.list({ pageSize: 200 }), enabled: canManage });
+  // Target roles come from Announcements' own lookup, so managing announcements needs no Roles access.
+  const roles = useQuery({ queryKey: ['lookups', 'announcement-roles'], queryFn: () => svc.lookups.announcementRoles(), enabled: canManage });
 
   const createMutation = useMutation({
     mutationFn: (body: unknown) => svc.announcements.create(body),
@@ -138,18 +148,20 @@ export default function AnnouncementsPage() {
           <Button size="sm" variant="outline" onClick={() => setViewing(r)}>
             View
           </Button>
-          <Button size="sm" variant="outline" onClick={() => openEdit(r)}>
-            Edit
-          </Button>
-          {r.isActive ? (
+          {canEdit && (
+            <Button size="sm" variant="outline" onClick={() => openEdit(r)}>
+              Edit
+            </Button>
+          )}
+          {canArchive && (r.isActive ? (
             <Button size="sm" variant="danger" onClick={() => setDeactivateRow(r)}>
               Deactivate
             </Button>
-          ) : (
+          ) : canEdit && (
             <Button size="sm" variant="outline" disabled={activateMutation.isPending} onClick={() => activateMutation.mutate(r.id)}>
               Activate
             </Button>
-          )}
+          ))}
         </div>
       ),
     },
@@ -163,10 +175,22 @@ export default function AnnouncementsPage() {
         title="Announcements"
         description="Organisation announcements and your personal feed."
         actions={
-          canManage && (
+          (canCreate || canPrint || canExport) && (
+            <div className="flex gap-2">
+            {(canPrint || canExport) && <ExportMenu
+              formats={[...(canExport ? (['csv', 'excel', 'pdf'] as const) : []), ...(canPrint ? (['print'] as const) : [])]}
+              onSelect={(format) => {
+                if (format === 'print') return void printDocument('announcements', { search });
+                if (format === 'pdf') return void downloadDocumentPdf('announcements-export', { search });
+                void svc.tableExport('announcements', { search }, format === 'excel' ? 'xlsx' : 'csv').catch((e) => toast.error(apiError(e)));
+              }}
+            />}
+            {canCreate && (
             <Button onClick={openCreate}>
               <Plus className="h-4 w-4" /> New Announcement
             </Button>
+            )}
+            </div>
           )
         }
       />
@@ -266,7 +290,7 @@ export default function AnnouncementsPage() {
         </Field>
         <Field label="Target Roles (none = all)">
           <MultiSelect
-            options={((roles.data?.data ?? []) as unknown as { id: string; roleName: string }[]).map((r) => ({ value: r.id, label: r.roleName }))}
+            options={(roles.data ?? []).map((r) => ({ value: r.id, label: r.name }))}
             value={form.targetRoles}
             onChange={(vals) => setForm((f) => ({ ...f, targetRoles: vals }))}
             placeholder="Search roles… (leave empty = all)"

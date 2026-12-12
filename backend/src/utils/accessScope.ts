@@ -23,13 +23,16 @@ import { hasPermission } from './permissions';
 // admin-ish role (e.g. IT Admin) the whole organisation. The My Team surfaces now use the
 // explicit team:view_all toggle instead; this remains only for the assessments and job
 // description scopes, which have not been converted yet.
-export function isOrgWideUserManager(perms?: PermissionMatrix): boolean {
-  return (
-    hasPermission(perms, 'userManagement', 'edit') ||
-    hasPermission(perms, 'userManagement', 'approve') ||
-    hasPermission(perms, 'userManagement', 'reset_password' as PermissionAction)
-  );
-}
+// RETIRED in permission catalog v2 — every former caller (assessments, job descriptions)
+// now reads its own module's `view_all` toggle through utils/dataScope.ts. Kept commented,
+// per repo convention; do not reintroduce an inferred org-wide scope.
+// export function isOrgWideUserManager(perms?: PermissionMatrix): boolean {
+//   return (
+//     hasPermission(perms, 'userManagement', 'edit') ||
+//     hasPermission(perms, 'userManagement', 'approve') ||
+//     hasPermission(perms, 'userManagement', 'reset_password' as PermissionAction)
+//   );
+// }
 
 /**
  * True when the requester may act ORG-WIDE on a module rather than only on their own

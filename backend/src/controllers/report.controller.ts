@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import { asyncHandler, sendSuccess, AppError } from '../utils/response';
 import { hasPermission } from '../utils/permissions';
+import { teamScope } from '../utils/dataScope';
 import { toEndBound } from '../utils/dateUtils';
 import { recordEvent } from '../services/auditTrail.service';
 import { buildReport, exportReport, REPORT_TYPES, REPORT_FILTERS, ReportType, ReportFilters } from '../services/report.service';
@@ -24,6 +25,22 @@ function assertType(type: string): asserts type is ReportType {
   if (!(REPORT_TYPES as readonly string[]).includes(type)) throw AppError.notFound(`Unknown report type: ${type}`);
 }
 
+/**
+ * Report scope from the requester's permissions (docs/PERMISSIONS_V2.md): "View All
+ * Reports" → organisation-wide; otherwise the requester and their direct reports. The
+ * Audit Trail report additionally needs Audit Trail → View. Applied identically to the
+ * on-screen report, its print and every export format.
+ */
+async function scopedFilters(req: Request, type: ReportType, src: Record<string, unknown>): Promise<ReportFilters> {
+  if (type === 'audit-trail' && !hasPermission(req.user!.permissions, 'auditTrail', 'view')) {
+    throw AppError.forbidden('The Audit Trail report requires Audit Trail → View permission.');
+  }
+  const f = parseFilters(src);
+  const scope = await teamScope(req.user!, 'reports', 'view');
+  if (!scope.all) f.scopeUserIds = new Set([req.user!.id, ...scope.userIds]);
+  return f;
+}
+
 // Each report ships the filter controls it actually uses, so the UI can render only those.
 export const listTypes = asyncHandler(async (_req, res) =>
   sendSuccess(res, REPORT_TYPES.map((type) => ({ type, filters: REPORT_FILTERS[type] }))),
@@ -32,7 +49,7 @@ export const listTypes = asyncHandler(async (_req, res) =>
 export const get = asyncHandler(async (req: Request, res: Response) => {
   const { type } = req.params;
   assertType(type);
-  sendSuccess(res, await buildReport(type, parseFilters(req.query as Record<string, unknown>)));
+  sendSuccess(res, await buildReport(type, await scopedFilters(req, type, req.query as Record<string, unknown>)));
 });
 
 export const exportReportHandler = asyncHandler(async (req: Request, res: Response) => {
@@ -52,7 +69,7 @@ export const exportReportHandler = asyncHandler(async (req: Request, res: Respon
   const result = await exportReport(
     type,
     format,
-    parseFilters({ ...(req.query as Record<string, unknown>), ...(req.body || {}) }),
+    await scopedFilters(req, type, { ...(req.query as Record<string, unknown>), ...(req.body || {}) }),
     { fullName: req.user!.fullName, employeeId: req.user!.employeeId },
     isPrint,
   );

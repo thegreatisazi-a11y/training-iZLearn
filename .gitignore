@@ -42,3 +42,5 @@ coverage/
 
 # Puppeteer's downloaded Chrome (see .puppeteerrc.cjs) — hundreds of MB, never committed
 .cache/
+
+.claude/settings.local.json

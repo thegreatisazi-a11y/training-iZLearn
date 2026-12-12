@@ -36,12 +36,12 @@ async function userRecipient(userId: string): Promise<Recipient | null> {
   return { id: u.id, fullName: u.fullName, email: u.email };
 }
 
-async function usersWithPermission(module: string, action: PermissionAction): Promise<Recipient[]> {
+async function usersWithPermission(module: string, action: string): Promise<Recipient[]> {
   const roles = await prisma.role.findMany({ where: { isActive: true, isDeleted: false } });
   const roleIds = roles
     .filter((r) => {
       const m = (r.permissions as PermissionMatrix as Record<string, Record<string, boolean>>)[module];
-      return m && m[action];
+      return m?.[action] === true;
     })
     .map((r) => r.id);
   if (!roleIds.length) return [];
@@ -112,7 +112,7 @@ export async function notifyTrainingDue(userId: string, topicId: string, dueDate
   const t = await topicInfo(topicId);
   const trainee = await userRecipient(userId);
   await send('trainingDue', trainee, { topicTitle: t.title, dueDate: formatDate(dueDate) });
-  for (const r of [...(await usersWithPermission('scheduling', 'write')), ...(await departmentHeads((await prisma.user.findUnique({ where: { id: userId } }))?.departmentId ?? ''))]) {
+  for (const r of [...(await usersWithPermission('scheduling', 'assign')), ...(await departmentHeads((await prisma.user.findUnique({ where: { id: userId } }))?.departmentId ?? ''))]) {
     await send('trainingDue', r, { topicTitle: t.title, dueDate: formatDate(dueDate), userName: trainee?.fullName });
   }
 }
@@ -121,7 +121,7 @@ export async function notifyTrainingOverdue(userId: string, topicId: string, due
   const t = await topicInfo(topicId);
   const trainee = await userRecipient(userId);
   await send('trainingOverdue', trainee, { topicTitle: t.title, dueDate: formatDate(dueDate) });
-  for (const r of await usersWithPermission('scheduling', 'write')) {
+  for (const r of await usersWithPermission('scheduling', 'assign')) {
     await send('trainingOverdue', r, { topicTitle: t.title, dueDate: formatDate(dueDate), userName: trainee?.fullName });
   }
   // UR-42: notify supervisor on overdue (high visibility)
@@ -162,7 +162,7 @@ export async function notifyRefresherDue(userId: string, topicId: string, dueDat
   const t = await topicInfo(topicId);
   const trainee = await userRecipient(userId);
   await send('refresherDue', trainee, { topicTitle: t.title, dueDate: formatDate(dueDate) });
-  for (const r of await usersWithPermission('scheduling', 'write')) {
+  for (const r of await usersWithPermission('scheduling', 'assign')) {
     await send('refresherDue', r, { topicTitle: t.title, dueDate: formatDate(dueDate), userName: trainee?.fullName });
   }
 }
@@ -171,7 +171,7 @@ export async function notifyAssessmentBlocked(userId: string, topicId: string) {
   const t = await topicInfo(topicId);
   const trainee = await userRecipient(userId);
   await send('assessmentBlocked', trainee, { topicTitle: t.title });
-  for (const r of await usersWithPermission('scheduling', 'write')) {
+  for (const r of await usersWithPermission('scheduling', 'assign')) {
     await send('assessmentBlocked', r, { topicTitle: t.title, userName: trainee?.fullName });
   }
 }

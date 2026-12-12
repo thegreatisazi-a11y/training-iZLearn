@@ -1,14 +1,17 @@
 import { Request, Response, NextFunction } from 'express';
-import type { PermissionAction } from '@izlearn/shared';
 import { AppError, asyncHandler } from '../utils/response';
-import { hasPermission } from '../utils/permissions';
+import { hasAnyPermission, hasPermission } from '../utils/permissions';
 import { recordEvent } from '../services/auditTrail.service';
 
 /**
  * 21 CFR Part 11 §11.10(g) — authority checks against the session's selected
  * role only. Denials retain that role's snapshot in the audit context.
+ *
+ * Checks ONE exact catalog action (see utils/permissions.hasPermission — no legacy
+ * read/write fallback). `action` must be a key listed for `module` in PERMISSION_CATALOG;
+ * permissionGuards.test.ts enforces that for every route.
  */
-export function requirePermission(module: string, action: PermissionAction) {
+export function requirePermission(module: string, action: string) {
   return asyncHandler(async (req: Request, _res: Response, next: NextFunction) => {
     if (!req.user) throw AppError.unauthorized();
     if (!hasPermission(req.user.permissions, module, action)) {
@@ -25,24 +28,49 @@ export function requirePermission(module: string, action: PermissionAction) {
 }
 
 /**
- * Like requirePermission, but checks the EXACT granular flag with NO legacy fallback.
- * Use for actions that must be independently toggleable in Roles & Access Control — e.g.
- * "Create / New User Request" (userManagement:create) must not be implicitly granted by
- * the derived `write` flag (which any of edit/assign/etc. would set), otherwise turning
- * the toggle off would have no effect.
+ * Kept as an alias: since permission catalog v2 every check is exact, so this is now
+ * identical to requirePermission. Existing call sites read as documentation that the
+ * action must never be implied by another.
  */
-export function requireExactPermission(module: string, action: string) {
+export const requireExactPermission = requirePermission;
+
+/**
+ * Passes when ANY of the listed actions is granted — for a route several toggles may
+ * reach, where the service then decides which applies (e.g. attendance POST marks new
+ * rows with `create` and re-marks existing ones with `edit`).
+ */
+export function requireAnyPermission(module: string, actions: string[]) {
   return asyncHandler(async (req: Request, _res: Response, next: NextFunction) => {
     if (!req.user) throw AppError.unauthorized();
-    const perms = req.user.permissions as unknown as Record<string, Record<string, boolean>> | undefined;
-    if (perms?.[module]?.[action] !== true) {
+    if (!hasAnyPermission(req.user.permissions, module, actions)) {
       await recordEvent({
         action: 'ACCESS_DENIED',
         entityType: 'Module',
         entityId: module,
-        newValue: { requiredAction: action, exact: true, roles: req.user.roleNames },
+        newValue: { requiredAction: actions.join('|'), roles: req.user.roleNames },
       });
-      throw AppError.forbidden(`You do not have "${action}" permission on ${module}.`);
+      throw AppError.forbidden(`You do not have "${actions.join('" or "')}" permission on ${module}.`);
+    }
+    next();
+  });
+}
+
+/**
+ * Require an extra action only when a PATCH actually flips the record's `isActive` — a
+ * master entry's edit form always sends `isActive` back unchanged, but changing it is
+ * "Activate / Deactivate" (archive), not a plain edit. Use after the route's main guard.
+ */
+export function requirePermissionIfActiveChanges(
+  module: string,
+  action: string,
+  loadCurrent: (id: string) => Promise<{ isActive: boolean } | null>,
+) {
+  const guard = requirePermission(module, action);
+  return asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+    const wanted = req.body?.isActive;
+    if (typeof wanted === 'boolean') {
+      const current = await loadCurrent(req.params.id);
+      if (current && current.isActive !== wanted) return guard(req, res, next);
     }
     next();
   });

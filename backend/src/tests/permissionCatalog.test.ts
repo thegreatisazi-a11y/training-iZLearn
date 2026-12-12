@@ -13,7 +13,7 @@ describe('permission catalog model', () => {
     expect(deriveLegacyFlags({ view: true })).toMatchObject({ read: true, write: false, approve: false });
     expect(deriveLegacyFlags({ edit: true })).toMatchObject({ read: false, write: true, approve: false });
     expect(deriveLegacyFlags({ approve: true })).toMatchObject({ approve: true, write: false });
-    expect(deriveLegacyFlags({ take: true })).toMatchObject({ write: true }); // taking an assessment ⇒ write
+    expect(deriveLegacyFlags({ take: true })).toMatchObject({ write: false, approve: false });
     expect(deriveLegacyFlags({ reset_password: true })).toMatchObject({ write: true });
     expect(deriveLegacyFlags({ print: true })).toMatchObject({ print: true, write: false });
     expect(deriveLegacyFlags({ export: true })).toMatchObject({ export: true, write: false });
@@ -23,6 +23,7 @@ describe('permission catalog model', () => {
     // Acknowledging your own JD must not grant approve or write on the module.
     expect(deriveLegacyFlags({ view: true, acknowledge: true })).toMatchObject({ read: true, write: false, approve: false });
     expect(deriveLegacyFlags({ view: true, configure_widgets: true })).toMatchObject({ read: true, write: false, approve: false });
+    expect(deriveLegacyFlags({ view: true, take: true })).toMatchObject({ read: true, write: false, approve: false });
   });
 
   it('exposes only real actions per module (no uniform verb grid)', () => {
@@ -78,5 +79,16 @@ describe('permission catalog model', () => {
     expect(hasPermission(perms, 'team', 'mark_not_required')).toBe(false);
     perms.team.mark_not_required = true;
     expect(hasPermission(perms, 'team', 'mark_not_required')).toBe(true);
+  });
+
+  it('keeps personal assessment taking separate from unblocking', () => {
+    const perms = { assessments: moduleFlags(['view']) } as Record<string, Record<string, boolean>>;
+    expect(hasPermission(perms, 'assessments', 'approve')).toBe(false);
+    expect(hasPermission(perms, 'assessments', 'write')).toBe(false);
+    expect(actionsForModule('assessments')).not.toContain('take');
+    expect(actionsForModule('assessments')).not.toContain('create');
+    expect(actionsForModule('assessments')).not.toContain('edit');
+    expect(actionsForModule('assessments')).not.toContain('archive');
+    expect(actionsForModule('integrations')).not.toContain('view');
   });
 });

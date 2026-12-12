@@ -7,6 +7,7 @@ import * as storage from './storage.service';
 import { auditedTransaction } from '../middlewares/auditTrail.middleware';
 import { recordEvent } from './auditTrail.service';
 import { notifyScheduleCreated } from './notification.service';
+import type { SchedulingScope } from '../utils/schedulingScope';
 import type {
   CreateScheduleInput,
   UpdateScheduleInput,
@@ -28,11 +29,19 @@ export interface ScheduleListFilter {
   status?: string;
   from?: Date;
   to?: Date;
+  scope?: SchedulingScope;
 }
 
 export async function listSchedules(q: PaginationQuery, filter: ScheduleListFilter = {}) {
+  const scheduleIds = filter.scope && !filter.scope.all
+    ? (await prisma.trainingAssignment.findMany({
+        where: { userId: { in: filter.scope.userIds }, isDeleted: false, scheduleId: { not: null } },
+        select: { scheduleId: true },
+      })).map((a) => a.scheduleId!).filter(Boolean)
+    : undefined;
   const where: Prisma.TrainingScheduleWhereInput = {
     isDeleted: false,
+    ...(scheduleIds ? { OR: [{ id: { in: scheduleIds } }, { createdBy: filter.scope && !filter.scope.all ? filter.scope.userIds[0] : '' }] } : {}),
     ...(filter.topicId ? { topicId: filter.topicId } : {}),
     ...(filter.status ? { status: filter.status as Prisma.EnumScheduleStatusFilter['equals'] } : {}),
     ...(filter.from || filter.to
@@ -61,11 +70,18 @@ export async function listSchedules(q: PaginationQuery, filter: ScheduleListFilt
   return { data, total, page: q.page, pageSize: q.pageSize };
 }
 
-export async function getSchedule(id: string) {
+export async function getSchedule(id: string, scope?: SchedulingScope) {
   const schedule = await prisma.trainingSchedule.findFirst({ where: { id, isDeleted: false } });
   if (!schedule) throw AppError.notFound('Training schedule not found');
+  if (scope && !scope.all) {
+    const visible = await prisma.trainingAssignment.count({
+      where: { scheduleId: id, userId: { in: scope.userIds }, isDeleted: false },
+    });
+    if (!visible && schedule.createdBy !== scope.userIds[0]) throw AppError.notFound('Training schedule not found');
+  }
   const rawTrainees = await prisma.trainingAssignment.findMany({
-    where: { scheduleId: id, isDeleted: false, status: { not: 'NOT_REQUIRED' } },
+    where: { scheduleId: id, isDeleted: false, status: { not: 'NOT_REQUIRED' },
+      ...(scope && !scope.all ? { userId: { in: scope.userIds } } : {}) },
   });
   // Resolve trainee names/codes and the course title so the UI shows names, not raw ids.
   const userIds = Array.from(new Set(rawTrainees.map((t) => t.userId)));
@@ -284,11 +300,13 @@ async function completeAssignmentTx(
   });
 }
 
-export async function listOjtRecords(q: PaginationQuery, filter: { topicId?: string; userId?: string } = {}) {
+export async function listOjtRecords(q: PaginationQuery, filter: { topicId?: string; userId?: string; scope?: SchedulingScope } = {}) {
   const where: Prisma.OjtRecordWhereInput = {
     isDeleted: false,
     ...(filter.topicId ? { topicId: filter.topicId } : {}),
-    ...(filter.userId ? { userId: filter.userId } : {}),
+    ...(filter.scope && !filter.scope.all
+      ? { userId: { in: filter.userId ? filter.scope.userIds.filter((id) => id === filter.userId) : filter.scope.userIds } }
+      : filter.userId ? { userId: filter.userId } : {}),
   };
   const [rows, total] = await Promise.all([
     prisma.ojtRecord.findMany({
@@ -389,10 +407,23 @@ export async function createOfflineTraining(input: OfflineTrainingInput, created
 }
 
 /** List offline training records (Module 6) — shown in the Scheduling window. */
-export async function listOfflineRecords(q: PaginationQuery, filter: { topicId?: string } = {}) {
+export async function listOfflineRecords(q: PaginationQuery, filter: { topicId?: string; scope?: SchedulingScope } = {}) {
+  const visibleUserIds = filter.scope && !filter.scope.all ? new Set(filter.scope.userIds) : null;
+  const actorId = filter.scope && !filter.scope.all ? filter.scope.userIds[0] : '';
+  // Older records store participants as JSON. Resolve matching ids before pagination so
+  // totals/pages stay accurate; a future indexed scalar-list field can replace this scan.
+  const visibleIds = visibleUserIds
+    ? (await prisma.offlineTrainingRecord.findMany({
+        where: { isDeleted: false, ...(filter.topicId ? { topicId: filter.topicId } : {}) },
+        select: { id: true, traineeIds: true, createdBy: true },
+      })).filter((r) => Array.isArray(r.traineeIds) &&
+        r.traineeIds.some((id) => typeof id === 'string' && visibleUserIds.has(id)) || r.createdBy === actorId)
+      .map((r) => r.id)
+    : undefined;
   const where: Prisma.OfflineTrainingRecordWhereInput = {
     isDeleted: false,
     ...(filter.topicId ? { topicId: filter.topicId } : {}),
+    ...(visibleIds ? { id: { in: visibleIds } } : {}),
   };
   const [rows, total] = await Promise.all([
     prisma.offlineTrainingRecord.findMany({
@@ -403,7 +434,11 @@ export async function listOfflineRecords(q: PaginationQuery, filter: { topicId?:
     }),
     prisma.offlineTrainingRecord.count({ where }),
   ]);
-  const data = await withTopicAndUserNames(rows, (r) => [r.topicId], () => []);
+  const visibleRows = visibleUserIds ? rows.map((r) => ({
+    ...r,
+    traineeIds: Array.isArray(r.traineeIds) ? r.traineeIds.filter((id) => typeof id === 'string' && visibleUserIds.has(id)) : [],
+  })) : rows;
+  const data = await withTopicAndUserNames(visibleRows, (r) => [r.topicId], () => []);
   return { data, total, page: q.page, pageSize: q.pageSize };
 }
 

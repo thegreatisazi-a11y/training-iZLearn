@@ -11,12 +11,11 @@ import { issueForAttempt } from './certificate.service';
 import { hasCompletedRequiredReading } from './materialView.service';
 // import { acknowledgeTopic, hasAcknowledged } from './topicAcknowledgement.service';
 import { gradeQuestion } from '../utils/grading';
-import { hasPermission } from '../utils/permissions';
-import { isOrgWideUserManager, directReportIds } from '../utils/accessScope';
+import { assertInTeamScope, teamScope } from '../utils/dataScope';
 import { failureReasonLabel, failureReasonIsTechnical } from '@izlearn/shared';
 import { effectiveMaxAttempts, attemptsUsed } from '../utils/attemptAllowance';
 import { withholdAnswerKey, maySeeAnswerKey } from '../utils/answerKey';
-import type { AssessmentResult, QuestionResult, AssessmentFailureReason, PermissionMatrix, PermissionAction } from '@izlearn/shared';
+import type { AssessmentResult, QuestionResult, AssessmentFailureReason } from '@izlearn/shared';
 
 interface SnapshotQuestion {
   id: string;
@@ -733,17 +732,14 @@ export async function attemptViewerScope(requester: {
   roleNames?: string[];
   permissions?: Record<string, Record<string, boolean>>;
 }): Promise<{ canSeeAll: boolean; teamUserIds: string[] }> {
-  // S1: assessment visibility — permission-driven, no role names (so new custom roles
-  // scope correctly from their granted permissions):
-  //   - No assessments:view_others → OWN attempts only (a plain trainee). This gate is
-  //     essential: this helper also authorises the review endpoint, which every user hits
-  //     for their own attempt.
-  //   - Org-wide user manager (userManagement edit/approve/reset_password) → EVERYONE.
-  //   - Otherwise (a team manager / supervisor) → their DIRECT reports.
-  const perms = requester.permissions as PermissionMatrix | undefined;
-  if (!hasPermission(perms, 'assessments', 'view_others' as PermissionAction)) return { canSeeAll: false, teamUserIds: [] };
-  if (isOrgWideUserManager(perms)) return { canSeeAll: true, teamUserIds: [] };
-  return { canSeeAll: false, teamUserIds: await directReportIds(requester.id) };
+  // Assessment visibility — permission-driven, no role names (docs/PERMISSIONS_V2.md):
+  //   - assessments:view_all    → EVERYONE;
+  //   - assessments:view_others → the requester's DIRECT reports;
+  //   - neither                 → OWN attempts only (a plain trainee). This helper also
+  //     authorises the review endpoint, which every user hits for their own attempt.
+  // (Org-wide used to be inferred from holding Users edit/approve/reset_password.)
+  const scope = await teamScope({ id: requester.id, permissions: requester.permissions }, 'assessments', 'view_others');
+  return scope.all ? { canSeeAll: true, teamUserIds: [] } : { canSeeAll: false, teamUserIds: scope.userIds };
 }
 
 /**
@@ -771,16 +767,23 @@ export async function listManagedAttempts(
   const rows = await prisma.assessmentAttempt.findMany({ where, orderBy: { completedAt: 'desc' } });
   const topicIds = Array.from(new Set(rows.map((r) => r.topicId)));
   const userIds = Array.from(new Set(rows.map((r) => r.userId)));
-  const [topics, people] = await Promise.all([
+  const passedIds = rows.filter((r) => r.isPassed).map((r) => r.id);
+  const [topics, people, certs] = await Promise.all([
     topicIds.length
       ? prisma.trainingTopic.findMany({ where: { id: { in: topicIds } }, select: { id: true, title: true, topicNumber: true, topicCode: true } })
       : Promise.resolve([]),
     userIds.length
       ? prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, fullName: true, employeeId: true } })
       : Promise.resolve([]),
+    // Which passed attempts already have a certificate — a pass issues one automatically, but
+    // that is best-effort, so the screen offers "Generate certificate" where it is missing.
+    passedIds.length
+      ? prisma.certificate.findMany({ where: { attemptId: { in: passedIds }, isDeleted: false }, select: { attemptId: true } })
+      : Promise.resolve([]),
   ]);
   const tMap = new Map(topics.map((t) => [t.id, t]));
   const uMap = new Map(people.map((u) => [u.id, u]));
+  const certified = new Set(certs.map((c) => c.attemptId));
   return rows
     // Reading-only completions (no questions) are training records, not assessments — see
     // listAttempts. Keep them out of the managed "completed tests" list too.
@@ -796,6 +799,7 @@ export async function listManagedAttempts(
       employeeId: u?.employeeId ?? null,
       timeSpentSeconds: r.completedAt ? Math.max(0, Math.round((r.completedAt.getTime() - r.startedAt.getTime()) / 1000)) : null,
       submissionReasonLabel: r.submissionReason ? failureReasonLabel(r.submissionReason as AssessmentFailureReason) : null,
+      hasCertificate: certified.has(r.id),
     };
   });
 }
@@ -907,6 +911,11 @@ export async function reviewAttempt(
 export async function unblockAssignment(assignmentId: string, req: Request) {
   const assignment = await prisma.trainingAssignment.findFirst({ where: { id: assignmentId, isDeleted: false } });
   if (!assignment) throw AppError.notFound('Assignment not found');
+  // "Unblock / Grant Retake" reaches only the requester's Assessments scope, and never
+  // their own training — before catalog v2 a Trainee holding `take` could unblock
+  // themselves (the route checked the derived `write` flag).
+  if (assignment.userId === req.user!.id) throw AppError.forbidden('You cannot unblock your own training.');
+  await assertInTeamScope(req.user!, 'assessments', assignment.userId, 'view_others', 'This learner is outside your Assessments scope.');
   if (assignment.status === 'NOT_REQUIRED') throw AppError.conflict('This training is not required. Restore the requirement first.');
   await signFromRequest(req, 'TrainingAssignment', assignmentId, 'Approved');
   auditContext.setActionOverride('UPDATE');

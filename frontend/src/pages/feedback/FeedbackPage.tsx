@@ -3,6 +3,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Trash2 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
 import { PageHeader } from '@/components/common/PageHeader';
+import { ExportMenu } from '@/components/common/ExportMenu';
+import { printDocument, downloadDocumentPdf } from '@/lib/printDocument';
 import { DataTable, type Column } from '@/components/common/DataTable';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -293,7 +295,12 @@ function AnalysisDialog({ formId, onClose }: { formId: string | null; onClose: (
 }
 
 export default function FeedbackPage() {
-  const canWrite = useAuthStore((s) => s.hasPermission)('feedback', 'write');
+  const can = useAuthStore((s) => s.hasPermission);
+  const canCreate = can('feedback', 'create');
+  // Analysis is for form managers (same rule as the API).
+  const canAnalyse = canCreate || can('feedback', 'edit') || can('feedback', 'archive');
+  const canPrint = can('feedback', 'print');
+  const canExport = can('feedback', 'export');
   const [page, setPage] = useState(1);
   const [createOpen, setCreateOpen] = useState(false);
   const [submitForm, setSubmitForm] = useState<FeedbackForm | null>(null);
@@ -316,7 +323,7 @@ export default function FeedbackPage() {
           <Button size="sm" variant="outline" onClick={() => setSubmitForm(r)}>
             Submit feedback
           </Button>
-          {canWrite && (
+          {canAnalyse && (
             <Button size="sm" variant="outline" onClick={() => setAnalysisId(r.id)}>
               Analyse
             </Button>
@@ -331,7 +338,17 @@ export default function FeedbackPage() {
       <PageHeader
         title="Feedback"
         description="Collect and analyse post-training feedback."
-        actions={canWrite && <Button onClick={() => setCreateOpen(true)}>New Form</Button>}
+        actions={<div className="flex gap-2">
+          {(canPrint || canExport) && <ExportMenu
+            formats={[...(canExport ? (['csv', 'excel', 'pdf'] as const) : []), ...(canPrint ? (['print'] as const) : [])]}
+            onSelect={(format) => {
+              if (format === 'print') return void printDocument('feedback');
+              if (format === 'pdf') return void downloadDocumentPdf('feedback-export');
+              void svc.tableExport('feedback', {}, format === 'excel' ? 'xlsx' : 'csv').catch((e) => toast.error(apiError(e)));
+            }}
+          />}
+          {canCreate && <Button onClick={() => setCreateOpen(true)}>New Form</Button>}
+        </div>}
       />
 
       {isLoading ? (
@@ -349,7 +366,7 @@ export default function FeedbackPage() {
         />
       )}
 
-      {canWrite && <CreateFormDialog open={createOpen} onClose={() => setCreateOpen(false)} />}
+      {canCreate && <CreateFormDialog open={createOpen} onClose={() => setCreateOpen(false)} />}
       <SubmitFeedbackDialog form={submitForm} onClose={() => setSubmitForm(null)} />
       <AnalysisDialog formId={analysisId} onClose={() => setAnalysisId(null)} />
     </div>

@@ -174,9 +174,11 @@ it('keeps request creation successful when recipient discovery fails', async () 
   expect(logger.error).toHaveBeenCalled();
 });
 
-it('preserves legacy grant limits while ignoring retired permission keys', () => {
-  expect(canGrantRolePermissions(undefined, [{ reports: { read: true } } as any])).toBe(false);
-  expect(canGrantRolePermissions(matrix({ reports: { view: true } }), [{ reports: { read: true } } as any])).toBe(true);
+it('compares exact catalog toggles only; legacy flags and retired keys grant nothing', () => {
+  // Catalog v2: a bare legacy `read` grants nothing, so requesting it needs nothing.
+  expect(canGrantRolePermissions(undefined, [{ reports: { read: true } } as any])).toBe(true);
+  expect(canGrantRolePermissions(undefined, [{ reports: { view: true } } as any])).toBe(false);
+  expect(canGrantRolePermissions(matrix({ reports: { view: true } }), [{ reports: { view: true, read: true } } as any])).toBe(true);
   expect(canGrantRolePermissions({}, [{ bundleManagement: { write: true }, assessments: { retired_action: true } } as any])).toBe(true);
 });
 
@@ -199,11 +201,25 @@ it('uses the configured minimum for first-login passwords', async () => {
 
 it('uses a shorter password for resets while preserving login/signature reset and forced change', async () => {
   users.find((user) => user.id === 'requester').supervisorId = 'eligible';
-  const result = await resetPassword('requester', actor('eligible'));
+  // Catalog v2: being the supervisor is no longer enough on its own — the Reset Team
+  // Password toggle (team:reset_password) is what grants it, within the My Team scope.
+  const req = actor('eligible');
+  Object.assign(req.user!, { permissions: matrix({ team: { view: true, reset_password: true } }) });
+  db.user.findMany.mockResolvedValue([{ id: 'requester' }]);
+  const result = await resetPassword('requester', req);
   expect(result.tempPassword).toHaveLength(8);
   expect(db.user.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({
     passwordHash: 'hashed-password', signaturePasswordHash: 'hashed-password', mustChangePassword: true,
   }) }));
+});
+
+it('refuses a direct supervisor who lacks Reset Team Password (the old hidden bypass)', async () => {
+  users.find((user) => user.id === 'requester').supervisorId = 'eligible';
+  const req = actor('eligible');
+  Object.assign(req.user!, { permissions: matrix({ team: { view: true } }) });
+  db.user.findMany.mockResolvedValue([{ id: 'requester' }]);
+  await expect(resetPassword('requester', req)).rejects.toMatchObject({ statusCode: 403 });
+  expect(db.user.update).not.toHaveBeenCalled();
 });
 
 it('requires selecting the system role to reset another administrator, even if that role is also assigned', async () => {

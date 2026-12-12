@@ -61,7 +61,7 @@ export async function getDashboard(user: AuthUser) {
 
   // Reporting Manager section: aggregate counts for the caller's direct reports.
   // Scoped strictly by supervisorId so a manager only sees their own team.
-  if (hasPermission(user.permissions, 'team', 'read')) {
+  if (hasPermission(user.permissions, 'team', 'view')) {
     const reports = await prisma.user.findMany({
       where: { isDeleted: false, isActive: true, supervisorId: user.id },
       select: { id: true },

@@ -21,12 +21,12 @@ router.get('/mine', c.mine);
 // Item A: the user's own CV version history (self-scoped, reconstructed from audit trail).
 router.get('/mine/history', c.mineHistory);
 router.post('/mine', validate(upsertCvSchema), c.upsertMine);
-// Team CV views are gated on the team module ("View team CV"); ownership/supervisor
-// scope is still enforced in the service.
-router.get('/team', requirePermission('team', 'view'), c.team);
+// Other people's CVs: "View Team CVs" (cv:view) on the route; the service limits it to
+// direct reports, or everyone with "View All CVs".
+router.get('/team', requirePermission('cv', 'view'), c.team);
 router.get('/user/:userId', requirePermission('cv', 'view'), c.getUser);
-// Supervisor review of a submitted CV — gated on cv:view; the service enforces that the
-// requester is the owner's supervisor (or an admin).
-router.post('/user/:userId/review', requirePermission('cv', 'view'), c.reviewUser);
+// Review of a submitted CV — "Review CV" (cv:review), e-signed; the service enforces the
+// CV scope and refuses your own CV.
+router.post('/user/:userId/review', requirePermission('cv', 'review'), c.reviewUser);
 
 export default router;

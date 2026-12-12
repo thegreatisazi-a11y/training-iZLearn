@@ -2,6 +2,8 @@ import { useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import { PageHeader } from '@/components/common/PageHeader';
+import { ExportMenu } from '@/components/common/ExportMenu';
+import { printDocument, downloadDocumentPdf } from '@/lib/printDocument';
 import { DataTable, type Column } from '@/components/common/DataTable';
 import { ReasonForChangeDialog } from '@/components/common/ReasonForChangeDialog';
 import { Tabs } from '@/components/ui/tabs';
@@ -111,7 +113,9 @@ function MasterToolbar({
   );
 }
 
-function LocationsTab({ canWrite }: { canWrite: boolean }) {
+interface MasterRights { create: boolean; edit: boolean; archive: boolean }
+
+function LocationsTab({ rights }: { rights: MasterRights }) {
   const qc = useQueryClient();
   const [page, setPage] = useState(1);
   const [createOpen, setCreateOpen] = useState(false);
@@ -163,12 +167,14 @@ function LocationsTab({ canWrite }: { canWrite: boolean }) {
       key: 'actions',
       header: 'Actions',
       render: (r) =>
-        canWrite ? (
+        rights.edit || rights.archive ? (
           <div className="flex gap-1">
-            <Button size="sm" variant="outline" onClick={() => openEdit(r)}>
-              Edit
-            </Button>
-            <StatusToggleButton isActive={r.isActive} onClick={() => setReasonAction({ type: 'toggle', row: r })} />
+            {rights.edit && (
+              <Button size="sm" variant="outline" onClick={() => openEdit(r)}>
+                Edit
+              </Button>
+            )}
+            {rights.archive && <StatusToggleButton isActive={r.isActive} onClick={() => setReasonAction({ type: 'toggle', row: r })} />}
           </div>
         ) : (
           '—'
@@ -185,7 +191,7 @@ function LocationsTab({ canWrite }: { canWrite: boolean }) {
         onStatus={setStatus}
         shown={rows.length}
         total={allRows.length}
-        action={canWrite && (
+        action={rights.create && (
           <Button size="sm" onClick={() => setCreateOpen(true)}>
             <Plus className="h-4 w-4" /> Add Location
           </Button>
@@ -274,7 +280,7 @@ function LocationsTab({ canWrite }: { canWrite: boolean }) {
   );
 }
 
-function DepartmentsTab({ canWrite }: { canWrite: boolean }) {
+function DepartmentsTab({ rights }: { rights: MasterRights }) {
   const qc = useQueryClient();
   const [page, setPage] = useState(1);
   const [createOpen, setCreateOpen] = useState(false);
@@ -330,12 +336,14 @@ function DepartmentsTab({ canWrite }: { canWrite: boolean }) {
       key: 'actions',
       header: 'Actions',
       render: (r) =>
-        canWrite ? (
+        rights.edit || rights.archive ? (
           <div className="flex gap-1">
-            <Button size="sm" variant="outline" onClick={() => openEdit(r)}>
-              Edit
-            </Button>
-            <StatusToggleButton isActive={r.isActive} onClick={() => setReasonAction({ type: 'toggle', row: r })} />
+            {rights.edit && (
+              <Button size="sm" variant="outline" onClick={() => openEdit(r)}>
+                Edit
+              </Button>
+            )}
+            {rights.archive && <StatusToggleButton isActive={r.isActive} onClick={() => setReasonAction({ type: 'toggle', row: r })} />}
           </div>
         ) : (
           '—'
@@ -352,7 +360,7 @@ function DepartmentsTab({ canWrite }: { canWrite: boolean }) {
         onStatus={setStatus}
         shown={rows.length}
         total={allRows.length}
-        action={canWrite && (
+        action={rights.create && (
           <Button size="sm" onClick={() => setCreateOpen(true)}>
             <Plus className="h-4 w-4" /> Add Department
           </Button>
@@ -441,7 +449,7 @@ function DepartmentsTab({ canWrite }: { canWrite: boolean }) {
   );
 }
 
-function TrainingTypesTab({ canWrite }: { canWrite: boolean }) {
+function TrainingTypesTab({ rights }: { rights: MasterRights }) {
   const qc = useQueryClient();
   const [page, setPage] = useState(1);
   const [createOpen, setCreateOpen] = useState(false);
@@ -494,10 +502,10 @@ function TrainingTypesTab({ canWrite }: { canWrite: boolean }) {
       key: 'actions',
       header: 'Actions',
       render: (r) =>
-        canWrite ? (
+        rights.edit || rights.archive ? (
           <div className="flex gap-1">
-            <Button size="sm" variant="outline" onClick={() => openEdit(r)}>Edit</Button>
-            <StatusToggleButton isActive={r.isActive} onClick={() => setReasonAction({ type: 'toggle', row: r })} />
+            {rights.edit && <Button size="sm" variant="outline" onClick={() => openEdit(r)}>Edit</Button>}
+            {rights.archive && <StatusToggleButton isActive={r.isActive} onClick={() => setReasonAction({ type: 'toggle', row: r })} />}
           </div>
         ) : '—',
     },
@@ -512,7 +520,7 @@ function TrainingTypesTab({ canWrite }: { canWrite: boolean }) {
         onStatus={setStatus}
         shown={rows.length}
         total={allRows.length}
-        action={canWrite && (
+        action={rights.create && (
           <Button size="sm" onClick={() => setCreateOpen(true)}>
             <Plus className="h-4 w-4" /> Add Training Type
           </Button>
@@ -598,7 +606,7 @@ function TrainingTypesTab({ canWrite }: { canWrite: boolean }) {
   );
 }
 
-function DocumentTypesTab({ canWrite }: { canWrite: boolean }) {
+function DocumentTypesTab({ rights }: { rights: MasterRights }) {
   const qc = useQueryClient();
   const [page, setPage] = useState(1);
   const [createOpen, setCreateOpen] = useState(false);
@@ -650,10 +658,10 @@ function DocumentTypesTab({ canWrite }: { canWrite: boolean }) {
       key: 'actions',
       header: 'Actions',
       render: (r) =>
-        canWrite ? (
+        rights.edit || rights.archive ? (
           <div className="flex gap-1">
-            <Button size="sm" variant="outline" onClick={() => openEdit(r)}>Edit</Button>
-            <StatusToggleButton isActive={r.isActive} onClick={() => setReasonAction({ type: 'toggle', row: r })} />
+            {rights.edit && <Button size="sm" variant="outline" onClick={() => openEdit(r)}>Edit</Button>}
+            {rights.archive && <StatusToggleButton isActive={r.isActive} onClick={() => setReasonAction({ type: 'toggle', row: r })} />}
           </div>
         ) : '—',
     },
@@ -668,7 +676,7 @@ function DocumentTypesTab({ canWrite }: { canWrite: boolean }) {
         onStatus={setStatus}
         shown={rows.length}
         total={allRows.length}
-        action={canWrite && (
+        action={rights.create && (
           <Button size="sm" onClick={() => setCreateOpen(true)}>
             <Plus className="h-4 w-4" /> Add Document Type
           </Button>
@@ -754,7 +762,7 @@ function DocumentTypesTab({ canWrite }: { canWrite: boolean }) {
   );
 }
 
-function DesignationsTab({ canWrite }: { canWrite: boolean }) {
+function DesignationsTab({ rights }: { rights: MasterRights }) {
   const qc = useQueryClient();
   const [page, setPage] = useState(1);
   const [createOpen, setCreateOpen] = useState(false);
@@ -806,10 +814,10 @@ function DesignationsTab({ canWrite }: { canWrite: boolean }) {
       key: 'actions',
       header: 'Actions',
       render: (r) =>
-        canWrite ? (
+        rights.edit || rights.archive ? (
           <div className="flex gap-1">
-            <Button size="sm" variant="outline" onClick={() => openEdit(r)}>Edit</Button>
-            <StatusToggleButton isActive={r.isActive} onClick={() => setReasonAction({ type: 'toggle', row: r })} />
+            {rights.edit && <Button size="sm" variant="outline" onClick={() => openEdit(r)}>Edit</Button>}
+            {rights.archive && <StatusToggleButton isActive={r.isActive} onClick={() => setReasonAction({ type: 'toggle', row: r })} />}
           </div>
         ) : '—',
     },
@@ -824,7 +832,7 @@ function DesignationsTab({ canWrite }: { canWrite: boolean }) {
         onStatus={setStatus}
         shown={rows.length}
         total={allRows.length}
-        action={canWrite && (
+        action={rights.create && (
           <Button size="sm" onClick={() => setCreateOpen(true)}>
             <Plus className="h-4 w-4" /> Add Functional Role
           </Button>
@@ -911,23 +919,35 @@ function DesignationsTab({ canWrite }: { canWrite: boolean }) {
 }
 
 export default function MastersPage() {
-  const canWrite = useAuthStore((s) => s.hasPermission)('masterSetup', 'write');
+  // Add / Edit / Activate-Deactivate each follow their own Master Setup toggle (catalog v2),
+  // as the API enforces them.
+  const can = useAuthStore((s) => s.hasPermission);
+  const rights: MasterRights = { create: can('masterSetup', 'create'), edit: can('masterSetup', 'edit'), archive: can('masterSetup', 'archive') };
+  const canPrint = can('masterSetup', 'print');
+  const canExport = can('masterSetup', 'export');
   const [tab, setTab] = useState('locations');
 
   return (
     <div>
-      <PageHeader title="Master Setup" description="Manage locations, departments, functional roles, training types, and document types." />
+      <PageHeader title="Master Setup" description="Manage locations, departments, functional roles, training types, and document types."
+        actions={(canPrint || canExport) && <ExportMenu
+          formats={[...(canExport ? (['csv', 'excel', 'pdf'] as const) : []), ...(canPrint ? (['print'] as const) : [])]}
+          onSelect={(format) => {
+            if (format === 'print') return void printDocument('master-data');
+            if (format === 'pdf') return void downloadDocumentPdf('master-data-export');
+            void svc.tableExport('master-data', {}, format === 'excel' ? 'xlsx' : 'csv').catch((e) => toast.error(apiError(e)));
+          }} />} />
 
       <div className="mb-4">
         <Tabs tabs={TABS} value={tab} onChange={setTab} />
       </div>
 
       <div className="mt-4">
-        {tab === 'locations' && <LocationsTab canWrite={canWrite} />}
-        {tab === 'departments' && <DepartmentsTab canWrite={canWrite} />}
-        {tab === 'designations' && <DesignationsTab canWrite={canWrite} />}
-        {tab === 'training-types' && <TrainingTypesTab canWrite={canWrite} />}
-        {tab === 'document-types' && <DocumentTypesTab canWrite={canWrite} />}
+        {tab === 'locations' && <LocationsTab rights={rights} />}
+        {tab === 'departments' && <DepartmentsTab rights={rights} />}
+        {tab === 'designations' && <DesignationsTab rights={rights} />}
+        {tab === 'training-types' && <TrainingTypesTab rights={rights} />}
+        {tab === 'document-types' && <DocumentTypesTab rights={rights} />}
       </div>
     </div>
   );

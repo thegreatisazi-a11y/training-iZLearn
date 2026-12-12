@@ -287,7 +287,7 @@ function SettingField({ item, value, disabled, onChange }: { item: ConfigItem; v
 
 export default function SystemConfigPage() {
   const qc = useQueryClient();
-  const canWrite = useAuthStore((s) => s.hasPermission)('systemConfig', 'write');
+  const canWrite = useAuthStore((s) => s.hasPermission)('systemConfig', 'edit');
   const [tab, setTab] = useState<'settings' | 'notifications'>('settings');
 
   const { data, isLoading } = useQuery({ queryKey: ['system-config'], queryFn: () => svc.systemConfig.list() as unknown as Promise<ConfigItem[]> });

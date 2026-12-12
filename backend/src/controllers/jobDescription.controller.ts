@@ -19,7 +19,7 @@ export const get = asyncHandler(async (req, res) =>
 );
 
 export const create = asyncHandler(async (req, res) =>
-  sendCreated(res, await svc.createJD(req.body, req.user!.id), 'Job description created'),
+  sendCreated(res, await svc.createJD(req.body, req.user!.id, req), 'Job description created'),
 );
 
 export const update = asyncHandler(async (req, res) =>

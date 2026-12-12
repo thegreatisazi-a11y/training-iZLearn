@@ -131,7 +131,11 @@ export const PERMISSION_VERBS = [
 export type PermissionVerb = (typeof PERMISSION_VERBS)[number];
 
 /** All accepted permission keys: the 10 verbs plus the legacy `read`/`write` aliases. */
-export const permissionAction = z.enum([...PERMISSION_VERBS, 'read', 'write', 'mark_not_required', 'view_team', 'view_all']);
+export const permissionAction = z.enum([
+  ...PERMISSION_VERBS, 'read', 'write', 'mark_not_required', 'view_team', 'view_all',
+  'view_others', 'view_org', 'take', 'reset_password', 'bulk_upload', 'deactivate',
+  'acknowledge', 'configure_widgets',
+]);
 export type PermissionAction = z.infer<typeof permissionAction>;
 
 /** Granular verb -> legacy key, used as a fallback when reading older role matrices. */
@@ -153,7 +157,7 @@ export const LEGACY_FALLBACK: Record<PermissionVerb, 'read' | 'write' | 'approve
  * capability (e.g. acknowledging your own JD must never imply approve/write on the
  * Job Description module). They are enforced by ownership checks, not the matrix.
  */
-const NEUTRAL_ACTIONS = new Set(['acknowledge', 'configure_widgets']);
+const NEUTRAL_ACTIONS = new Set(['acknowledge', 'configure_widgets', 'take']);
 /** Only these explicitly grant the legacy "approve" capability that routes check. */
 const APPROVE_ACTIONS = new Set(['approve', 'review']);
 

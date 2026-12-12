@@ -107,3 +107,10 @@ export const reviseTopicSchema = z.object({
   reasonForChange,
 });
 export type ReviseTopicInput = z.infer<typeof reviseTopicSchema>;
+
+/** Clone a course into a new, independent DRAFT course (new course code, version 1). */
+export const cloneTopicSchema = z.object({
+  title: z.string().trim().min(1).max(300).optional(),
+  reasonForChange,
+});
+export type CloneTopicInput = z.infer<typeof cloneTopicSchema>;

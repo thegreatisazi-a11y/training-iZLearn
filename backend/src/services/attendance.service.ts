@@ -5,8 +5,11 @@ import { parseExcel } from '../utils/excelExporter';
 import { recordEvent } from './auditTrail.service';
 import type { MarkAttendanceInput } from '@izlearn/shared';
 
-export async function listAttendance(scheduleId: string) {
-  const rows = await prisma.attendance.findMany({ where: { scheduleId, isDeleted: false }, orderBy: { markedAt: 'desc' } });
+export async function listAttendance(scheduleId: string, visibleUserIds?: string[]) {
+  const rows = await prisma.attendance.findMany({
+    where: { scheduleId, isDeleted: false, ...(visibleUserIds ? { userId: { in: visibleUserIds } } : {}) },
+    orderBy: { markedAt: 'desc' },
+  });
   // Resolve userId → name/employee code so the UI shows names, not raw ids.
   const userIds = Array.from(new Set(rows.map((r) => r.userId)));
   const users = userIds.length
@@ -20,6 +23,11 @@ export async function listAttendance(scheduleId: string) {
   }));
 }
 
+export interface AttendanceRights {
+  create: boolean;
+  edit: boolean;
+}
+
 async function upsertAttendance(
   scheduleId: string,
   userId: string,
@@ -27,8 +35,18 @@ async function upsertAttendance(
   markedBy: string,
   method: 'MANUAL' | 'EXCEL_UPLOAD' | 'ONLINE_AUTO',
   reasonForChange?: string,
+  /** The marker's Attendance toggles; omitted for system (online auto) marking. */
+  allowed?: AttendanceRights,
 ) {
   const existing = await prisma.attendance.findFirst({ where: { scheduleId, userId, isDeleted: false } });
+  // First-time marking is "Mark Attendance" (create); changing an existing mark is
+  // "Edit Attendance" (edit). Checked per row, so one toggle never implies the other.
+  if (allowed) {
+    if (!existing && !allowed.create) throw AppError.forbidden('Mark Attendance permission is required to record attendance.');
+    if (existing && existing.status !== status && !allowed.edit) {
+      throw AppError.forbidden('Edit Attendance permission is required to change attendance that is already marked.');
+    }
+  }
   if (existing) {
     // ATT-2: correcting an already-marked record (a status change) is a controlled GxP
     // change — require a reason and record it in the audit trail. First-time marking and
@@ -44,7 +62,7 @@ async function upsertAttendance(
   return prisma.attendance.create({ data: { scheduleId, userId, status, markedBy, method, createdBy: markedBy } });
 }
 
-export async function markAttendance(input: MarkAttendanceInput, markedBy: string) {
+export async function markAttendance(input: MarkAttendanceInput, markedBy: string, allowed: AttendanceRights) {
   // L-S5: only accept attendance for users actually enrolled as trainees on this schedule.
   const enrolled = new Set(
     (await prisma.trainingAssignment.findMany({ where: { scheduleId: input.scheduleId, isDeleted: false, status: { not: 'NOT_REQUIRED' } }, select: { userId: true } })).map(
@@ -56,7 +74,7 @@ export async function markAttendance(input: MarkAttendanceInput, markedBy: strin
 
   const results = [];
   for (const e of input.entries) {
-    results.push(await upsertAttendance(input.scheduleId, e.userId, e.status, markedBy, 'MANUAL', input.reasonForChange));
+    results.push(await upsertAttendance(input.scheduleId, e.userId, e.status, markedBy, 'MANUAL', input.reasonForChange, allowed));
   }
   return results;
 }
@@ -90,10 +108,10 @@ export async function previewAttendanceExcel(buffer: Buffer): Promise<ExcelPrevi
   return { valid, errors };
 }
 
-export async function commitAttendanceExcel(scheduleId: string, buffer: Buffer, markedBy: string) {
+export async function commitAttendanceExcel(scheduleId: string, buffer: Buffer, markedBy: string, allowed: AttendanceRights) {
   const preview = await previewAttendanceExcel(buffer);
   for (const v of preview.valid) {
-    await upsertAttendance(scheduleId, v.userId, v.status, markedBy, 'EXCEL_UPLOAD');
+    await upsertAttendance(scheduleId, v.userId, v.status, markedBy, 'EXCEL_UPLOAD', undefined, allowed);
   }
   await recordEvent({
     action: 'FILE_UPLOAD',

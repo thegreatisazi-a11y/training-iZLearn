@@ -6,6 +6,8 @@ import { Textarea } from '@/components/ui/input';
 import { svc } from '@/services';
 import { toast } from '@/store/uiStore';
 import { apiError } from '@/lib/axios';
+import { useAuthStore } from '@/store/authStore';
+import { ESignatureModal, type ESignaturePayload } from '@/components/common/ESignatureModal';
 
 const STATUS_TONE: Record<string, string> = { APPROVED: 'COMPLETED', REJECTED: 'REJECTED', SUBMITTED: 'IN_PROGRESS', DRAFT: 'PENDING' };
 const statusLabel = (s?: string | null) =>
@@ -30,9 +32,17 @@ export function CvReviewActions({
 }) {
   const [rejecting, setRejecting] = useState(false);
   const [comment, setComment] = useState('');
+  // Review CV (cv:review) — its own toggle since catalog v2 (it used to ride on "View CV"),
+  // and the decision is e-signed.
+  const canReview = useAuthStore((s) => s.hasPermission('cv', 'review'));
+  const selfId = useAuthStore((s) => s.user?.id);
+  const [signing, setSigning] = useState<{ decision: 'APPROVE' | 'REJECT'; comment?: string } | null>(null);
 
   const reviewMut = useMutation({
-    mutationFn: (vars: { decision: 'APPROVE' | 'REJECT'; comment?: string }) => svc.cv.review(userId, vars),
+    mutationFn: (vars: { decision: 'APPROVE' | 'REJECT'; comment?: string; signature: ESignaturePayload }) => {
+      const { reason: _reason, ...signature } = vars.signature;
+      return svc.cv.review(userId, { decision: vars.decision, comment: vars.comment, signature });
+    },
     onSuccess: (_res, vars) => {
       toast.success(vars.decision === 'APPROVE' ? 'CV approved.' : 'CV sent back to the employee.');
       setRejecting(false);
@@ -52,11 +62,11 @@ export function CvReviewActions({
         {status === 'REJECTED' && reviewComment && <span className="text-red-700">Comment: {reviewComment}</span>}
       </div>
 
-      {status === 'SUBMITTED' && (
+      {status === 'SUBMITTED' && canReview && userId !== selfId && (
         <div className="mt-2">
           <p className="mb-2 text-sm text-slate-600">This CV has been submitted for your review.</p>
           <div className="flex gap-2">
-            <Button size="sm" disabled={reviewMut.isPending} onClick={() => reviewMut.mutate({ decision: 'APPROVE' })}>
+            <Button size="sm" disabled={reviewMut.isPending} onClick={() => setSigning({ decision: 'APPROVE' })}>
               Approve
             </Button>
             <Button size="sm" variant="danger" disabled={reviewMut.isPending} onClick={() => setRejecting((v) => !v)}>
@@ -72,7 +82,7 @@ export function CvReviewActions({
                   size="sm"
                   variant="danger"
                   disabled={reviewMut.isPending || comment.trim().length === 0}
-                  onClick={() => reviewMut.mutate({ decision: 'REJECT', comment: comment.trim() })}
+                  onClick={() => setSigning({ decision: 'REJECT', comment: comment.trim() })}
                 >
                   Confirm rejection
                 </Button>
@@ -81,6 +91,18 @@ export function CvReviewActions({
           )}
         </div>
       )}
+      <ESignatureModal
+        open={!!signing}
+        onClose={() => setSigning(null)}
+        onConfirm={async (signature) => {
+          if (!signing) return;
+          await reviewMut.mutateAsync({ ...signing, signature });
+          setSigning(null);
+        }}
+        title={signing?.decision === 'REJECT' ? 'Send CV back to the employee' : 'Approve CV'}
+        defaultMeaning={signing?.decision === 'REJECT' ? 'Rejected' : 'Approved'}
+        hideMeaning
+      />
     </div>
   );
 }

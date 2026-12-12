@@ -15,7 +15,7 @@ const router = Router();
 router.use(authenticate);
 
 // Material-library / management read (managers only — controls the menu + library page).
-router.get('/', requirePermission('materialManagement', 'read'), c.list);
+router.get('/', requirePermission('materialManagement', 'view'), c.list);
 
 // --- Personal training-reading endpoints (ANY authenticated user) ---
 // Reading/viewing material for one's OWN assigned training is a personal action (like
@@ -33,11 +33,11 @@ router.post('/reading/ack-available', c.ackAvailable);
 router.get('/instruction', c.instruction);
 router.post(
   '/instruction/replace',
-  requirePermission('materialManagement', 'write'),
+  requirePermission('materialManagement', 'edit'),
   uploadFile.single('file'),
   c.replaceInstruction,
 );
-router.get('/:id', requirePermission('materialManagement', 'read'), c.get);
+router.get('/:id', requirePermission('materialManagement', 'view'), c.get);
 router.get('/:id/download', c.download);
 // Locked, view-only PDF for the in-app viewer (native PDFs pass through; Office docs are
 // converted to PDF server-side and cached).
@@ -51,23 +51,23 @@ router.post('/:id/view/last-page', c.markLastPage);
 // // Page-coverage control: credit the page currently on screen (server validates the dwell).
 // router.post('/:id/view/page', c.recordPageView);
 // Set per-material required reading time (course managers / material managers).
-router.patch('/:id', requirePermission('materialManagement', 'write'), c.setViewTime);
+router.patch('/:id', requirePermission('materialManagement', 'edit'), c.setViewTime);
 // Flag/unflag a library material as the global training instruction (managers).
-router.patch('/:id/set-instruction', requirePermission('materialManagement', 'write'), c.setInstruction);
+router.patch('/:id/set-instruction', requirePermission('materialManagement', 'edit'), c.setInstruction);
 // Trainee acknowledges the instruction before starting (personal action, any user).
 router.post('/:id/acknowledge-instruction', c.acknowledgeInstruction);
 // topicId is supplied in the multipart body alongside the file.
-router.post('/', requirePermission('materialManagement', 'write'), uploadFile.single('file'), c.upload);
+router.post('/', requirePermission('materialManagement', 'create'), uploadFile.single('file'), c.upload);
 // CR-MAT2: bulk-upload multiple files (library-level when no topicId supplied).
 router.post('/bulk', requirePermission('materialManagement', 'create'), uploadFile.array('files', 50), c.bulkUpload);
 // 4.2: attach an existing library material to a course as the current version.
-router.post('/attach', requirePermission('materialManagement', 'write'), captureReasonIfPresent, c.attachFromLibrary);
+router.post('/attach', requirePermission('materialManagement', 'create'), captureReasonIfPresent, c.attachFromLibrary);
 // 4.1: replace/update a specific material with a new uploaded version. On a published
 // course this STAGES the change; the reason (+ e-sign) is captured once at "Publish
 // changes", so no reason is required here.
 router.post(
   '/:id/replace',
-  requirePermission('materialManagement', 'write'),
+  requirePermission('materialManagement', 'edit'),
   uploadFile.single('file'),
   captureReasonIfPresent,
   c.replace,
@@ -75,17 +75,17 @@ router.post(
 // 4.1 (library variant): replace a specific material with an existing Material Library file.
 router.post(
   '/:id/replace-from-library',
-  requirePermission('materialManagement', 'write'),
+  requirePermission('materialManagement', 'edit'),
   captureReasonIfPresent,
   c.replaceFromLibrary,
 );
 router.delete(
   '/:id',
-  requirePermission('materialManagement', 'write'),
+  requirePermission('materialManagement', 'archive'),
   requireReasonForChange,
   c.remove,
 );
 // Discard a staged (pending) file before it goes live — no reason required.
-router.delete('/:id/staged', requirePermission('materialManagement', 'write'), c.discardStaged);
+router.delete('/:id/staged', requirePermission('materialManagement', 'archive'), c.discardStaged);
 
 export default router;

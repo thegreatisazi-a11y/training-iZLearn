@@ -1,6 +1,12 @@
 import { api } from '@/lib/axios';
 import { createCrud, ListParams } from './crud';
 
+/** Shapes returned by the /lookups routes (pickers and name maps). */
+export interface LookupPerson { id: string; fullName: string; employeeId: string; department: string | null; isActive: boolean }
+export interface LookupCourse { id: string; title: string; code: string; status: string }
+export interface LookupNamed { id: string; name: string; isActive: boolean }
+export interface LookupOrg { departments: LookupNamed[]; locations: LookupNamed[]; designations: LookupNamed[]; roles: LookupNamed[] }
+
 const data = <T>(p: Promise<{ data: { data: T } }>) => p.then((r) => r.data.data);
 
 /** Axios config that reports upload progress as a 0–100 percentage, for file uploads. */
@@ -68,6 +74,8 @@ export function filenameFromResponse(
 
 /** Central API facade. Pages call e.g. svc.users.list(params), svc.assessments.start(...). */
 export const svc = {
+  tableExport: (type: string, params: Record<string, unknown> = {}, format: 'csv' | 'xlsx' = 'csv') =>
+    downloadAuthed(`/table-export/${type}${qs({ ...params, format })}`, `${type}.${format}`),
   auth: {
     me: () => data(api.get('/auth/me')),
     changePassword: (body: unknown) => api.post('/auth/change-password', body),
@@ -90,6 +98,7 @@ export const svc = {
     /** Item D: raise a new-user request from My Team (gated on team:create). */
     createTeamMember: (body: unknown) => data(api.post('/users/team-member', body)),
     /** S5: edit / deactivate a team member from My Team (hierarchy-scoped server-side). */
+    getTeamMember: (id: string) => data(api.get(`/users/team-member/${id}`)),
     updateTeamMember: (id: string, body: unknown) => data(api.patch(`/users/team-member/${id}`, body)),
     deactivateTeamMember: (id: string, body: unknown) => data(api.post(`/users/team-member/${id}/deactivate`, body)),
     checkRequestDecision: (id: string, decision: 'APPROVE' | 'REJECT') => data(api.post(`/users/requests/${id}/decision-check`, { decision })),
@@ -111,7 +120,12 @@ export const svc = {
     teamHistory: (userId: string) => data(api.get(`/users/team/${userId}/history`)),
   },
 
-  roles: createCrud('/roles'),
+  roles: {
+    ...createCrud('/roles'),
+    // Roles & Access Control → Save as Default / Restore Default (both e-signed).
+    saveDefault: (id: string, body: unknown) => data(api.post(`/roles/${id}/save-default`, body)),
+    restoreDefault: (id: string, body: unknown) => data(api.post(`/roles/${id}/restore-default`, body)),
+  },
   locations: createCrud('/locations'),
   departments: createCrud('/departments'),
 
@@ -122,7 +136,9 @@ export const svc = {
       signatories: { id: string; fullName: string; employeeId: string }[];
     }>(api.get('/topics/form-lookups')),
     ...createCrud('/topics'),
-    revise: (id: string, body: unknown) => data(api.post(`/topics/${id}/revise`, body)),
+    // Retired with the /revise route (permission catalog v2) — Clone replaces copying.
+    // revise: (id: string, body: unknown) => data(api.post(`/topics/${id}/revise`, body)),
+    clone: (id: string, body: unknown) => data(api.post(`/topics/${id}/clone`, body)),
     publishDraft: (id: string, body: unknown) => data(api.post(`/topics/${id}/publish-draft`, body)),
     updateStatus: (id: string, body: unknown) => data(api.patch(`/topics/${id}/status`, body)),
     history: (id: string, params?: ListParams) => api.get(`/topics/${id}/history`, { params }).then((r) => r.data),
@@ -251,6 +267,7 @@ export const svc = {
     // acknowledgementStatus: (topicId: string) => data(api.get('/assessments/acknowledgement', { params: { topicId } })),
     // acknowledgeTopic: (topicId: string) => data(api.post('/assessments/acknowledgement', { topicId })),
     listMine: (params?: ListParams) => data(api.get('/assessments/mine', { params })),
+    listBlocked: (params?: ListParams) => api.get('/assessments/blocked', { params }).then((r) => r.data),
     list: (params?: ListParams) => data(api.get('/assessments', { params })),
     /** Item 3: completed attempts of others the requester may view/download (team/all). */
     listManaged: (params?: ListParams) => data(api.get('/assessments/managed', { params })),
@@ -270,7 +287,8 @@ export const svc = {
     download: (id: string, name = `certificate-${id}.pdf`) => downloadAuthed(`/certificates/${id}/download`, name),
     /** Fetch the certificate PDF (authed) as a Blob so it can be viewed inline / in a new tab. */
     blob: (id: string) => api.get(`/certificates/${id}/download`, { responseType: 'blob' }).then((r) => r.data as Blob),
-    issue: (attemptId: string) => data(api.post('/certificates/issue', { attemptId })),
+    /** Manual issue for someone in your Certificates scope: body carries attemptId, reasonForChange and signature. */
+    issue: (body: { attemptId: string; reasonForChange: string; signature: unknown }) => data(api.post('/certificates/issue', body)),
   },
 
   jds: {
@@ -311,6 +329,19 @@ export const svc = {
     review: (userId: string, body: unknown) => data(api.post(`/cv/user/${userId}/review`, body)),
   },
 
+  /** Form pick-lists guarded by the form's own toggle (backend routes/lookup.routes.ts). */
+  // Each form reads its pickers through a route guarded by ITS OWN toggle, never by the
+  // module that owns the data (backend routes/lookup.routes.ts explains why).
+  lookups: {
+    people: (form: 'tni' | 'scheduling') => data(api.get(`/lookups/${form}/people`)) as Promise<LookupPerson[]>,
+    courses: (form: 'tni') => data(api.get(`/lookups/${form}/courses`)) as Promise<LookupCourse[]>,
+    reportFilters: () => data(api.get('/lookups/reports/filters')) as Promise<{ people: LookupPerson[]; courses: LookupCourse[]; departments: LookupNamed[]; locations: LookupNamed[]; designations: LookupNamed[] }>,
+    auditNames: () => data(api.get('/lookups/audit/names')) as Promise<{ people: Array<{ id: string; fullName: string; employeeId: string; windowsUsername: string; isActive: boolean }>; courses: LookupCourse[] } & LookupOrg>,
+    announcementRoles: () => data(api.get('/lookups/announcements/roles')) as Promise<LookupNamed[]>,
+    org: (form: 'team' | 'users') => data(api.get(`/lookups/${form}/org`)) as Promise<LookupOrg>,
+    managers: () => data(api.get('/lookups/users/managers')) as Promise<LookupPerson[]>,
+    peopleNames: (via: 'courses' | 'version-history') => data(api.get(`/lookups/${via}/people-names`)) as Promise<LookupPerson[]>,
+  },
   tni: {
     ...createCrud('/tni'),
     restore: (id: string) => data(api.post(`/tni/${id}/restore`, {})),

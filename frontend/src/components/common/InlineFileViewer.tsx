@@ -804,10 +804,21 @@ function PdfDocViewer({
   }, [numPages, fireLastPage]);
 
   // Track the scroll viewport size to compute fit scales.
+  //
+  // Fit-width is a feedback loop waiting to happen: pages are rendered at the measured width,
+  // and if any ancestor sizes itself to its content (a `1fr` grid track, a flex item without
+  // `min-w-0`) a page wider than page 1 widens the box, which raises the scale, which widens
+  // the page… That is how the course player reached 1600–3000%. The real fix is
+  // `contain: inline-size` on this component's root (below); this measure is a second guard —
+  // whole pixels only, and sub-2px changes (rounding, a scrollbar edge) are ignored.
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const measure = () => setBox({ w: el.clientWidth, h: el.clientHeight });
+    const measure = () => {
+      const w = Math.round(el.clientWidth);
+      const h = Math.round(el.clientHeight);
+      setBox((prev) => (Math.abs(prev.w - w) < 2 && Math.abs(prev.h - h) < 2 ? prev : { w, h }));
+    };
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
@@ -818,7 +829,8 @@ function PdfDocViewer({
     if (!base) return 1;
     const padW = 24; // matches the px-3 padding around the page column
     if (zoomMode === 'custom') return zoomPct / 100;
-    const fitW = box.w > 0 ? (box.w - padW) / base.w : 1;
+    // Capped at 400%, the same ceiling as manual zoom-in, so a layout bug can never run away.
+    const fitW = box.w > 0 ? Math.min(4, (box.w - padW) / base.w) : 1;
     if (zoomMode === 'fit-width') return Math.max(0.1, fitW);
     const fitH = box.h > 0 ? (box.h - padW) / base.h : 1;
     return Math.max(0.1, Math.min(fitW, fitH)); // fit-page
@@ -1042,7 +1054,13 @@ function PdfDocViewer({
   }
 
   return (
-    <div className={`flex flex-col ${heightClass} ${lockClass} rounded border border-slate-200`} style={lockStyle} onContextMenu={onCtx}>
+    // Never let the rendered pages decide this box's width (see the measure effect above).
+    // `contain: inline-size` removes the pages from the box's intrinsic width, so no ancestor —
+    // grid track, flex item, whatever a host page wraps it in — can grow to fit them. Without
+    // it, a document whose later pages are wider than page 1 (a landscape page, mixed slide
+    // sizes) ran away: fit-width scales to page 1, the wider page overflowed, the host column
+    // grew to fit it, the measured width rose, and the scale rose again, without end.
+    <div className={`flex w-full min-w-0 max-w-full flex-col [contain:inline-size] ${heightClass} ${lockClass} rounded border border-slate-200`} style={lockStyle} onContextMenu={onCtx}>
       <ToolbarRow>
         <ToolbarBtn onClick={zoomOut} title="Zoom out"><ZoomOut className="h-4 w-4" /></ToolbarBtn>
         <span className="w-12 text-center text-xs tabular-nums text-slate-600">{Math.round(scale * 100)}%</span>
@@ -1060,7 +1078,7 @@ function PdfDocViewer({
         <ToolbarDivider />
         <ToolbarBtn onClick={() => setSlideshow(true)} title="Slideshow (present one slide at a time)"><Presentation className="h-4 w-4" /> Slideshow</ToolbarBtn>
       </ToolbarRow>
-      <div ref={scrollRef} tabIndex={0} onKeyDown={onKeyDown} className="min-h-0 flex-1 overflow-auto bg-slate-100 outline-none">
+      <div ref={scrollRef} tabIndex={0} onKeyDown={onKeyDown} className="min-h-0 min-w-0 flex-1 overflow-auto bg-slate-100 outline-none">
         {error ? (
           <div className="p-4 text-sm text-red-600">{error}</div>
         ) : !doc ? (

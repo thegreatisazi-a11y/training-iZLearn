@@ -17,7 +17,7 @@ describe('sidebar grouping', () => {
   });
 
   it('shows one permitted destination directly and hides inaccessible destinations', () => {
-    const sections = sidebarSections({ feedback: { read: true } });
+    const sections = sidebarSections({ feedback: { view: true } });
     expect(sections.some((section) => section.kind === 'link' && section.item.to === '/feedback')).toBe(true);
     expect(sections.some((section) => section.kind === 'group' && section.id === 'communication')).toBe(false);
     expect(paths(sections)).not.toContain('/reports');

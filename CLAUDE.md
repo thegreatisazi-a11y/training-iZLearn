@@ -61,6 +61,25 @@ role's permission matrix, so renaming one silently revokes access. Adding a new 
 safe but needs a marker-guarded back-fill in `seed.ts` for existing roles, because an
 absent **or explicitly `false`** flag both read as denied.
 
+### Permission catalog v2 — every check is exact
+
+`docs/PERMISSIONS_V2.md` is the signed-off matrix: every toggle, the route it guards, and
+each built-in role's default.
+
+| Rule | Where |
+|---|---|
+| A route checks ONE catalog key. `requirePermission` is exact; there is no fallback from a verb to the legacy `read`/`write`/`approve` flags. Those flags are still derived into stored matrices but **nothing reads them** — `routeGuards.test.ts` fails the build if a route checks one. | `rbac.middleware.ts`, `utils/permissions.ts` |
+| The frontend checks the SAME key as the API (`authStore.hasPermission` is exact). A button whose toggle is off is hidden, not just refused by the server. | `nav.ts`, `AppRoutes.tsx`, each page |
+| Scope: `view` / `view_others` = direct reports (Users: own department); `view_all` = whole organisation. One helper per shape, shared by screen, print and export. | `utils/dataScope.ts` (`teamScope`, `usersScope`, `assertInTeamScope`, `assertInUsersScope`) |
+| A user's OWN CV, JD, assessment results, certificates and personal documents are always viewable and printable; toggles govern other people's. Print-registry entries declare `isOwn`. | `printDocument.service.ts` |
+| An action may `require` others (`A(key, label, desc, ['view'])`). The editor switches them on/off together; the server rejects a matrix that breaks one. | `permissionCatalog.ts` → `unmetDependencies` |
+| Stored matrices are canonical: every catalog key explicit, legacy flags re-derived, unknown keys dropped, **parked** modules (`PARKED_PERMISSION_MODULES`: `bundleManagement`, `trainingAssignment`) carried verbatim because their screens are commented out, not deleted. | `roleDefaults.ts` → `canonicalRoleMatrix` |
+| A role editor can only newly grant keys they hold, and only a holder of the `isSystem` role may change that role. | `role.service.ts` → `assertMatrixAcceptable` |
+| Save as Default stores a role's current matrix as its baseline; Restore Default re-applies it, else the factory matrix of a built-in role (`Role.factoryKey`). Both are e-signed and audited. | `role.service.ts`, `FACTORY_ROLE_DEFINITIONS` |
+| Existing roles were migrated once (marker `migration.permission_catalog_v2`), preserving the access each role had, with a SYSTEM audit row per role. | `prisma/permissionCatalogV2.ts` |
+| List exports (schedules, OJT, offline, attendance, feedback, announcements, version history, assessments, materials, certificates, master data) have one scoped builder each serving CSV/Excel (`GET /api/table-export/:type`, needs `<module>:export`) and Print/PDF (`<type>` / `<type>-export` in the print registry). | `services/permissionTable.service.ts` |
+| Scheduling visibility: `view` = own records, `view_team` = plus direct reports, `view_all` = everyone. Every schedule, assignment, OJT, offline and attendance read or write goes through it. | `utils/schedulingScope.ts` |
+
 Role names are Title Case (`Super Admin`, `Supervisor`, `Trainer`, `Trainee`) because they
 are user-visible. That is a display convention only — nothing depends on it. Note that
 re-running the seed after an admin deletes a baseline role will recreate it, since roles

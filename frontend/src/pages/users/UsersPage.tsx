@@ -184,8 +184,13 @@ function LifecycleDialog({ user, canApprove, onClose }: { user: { id: string; fu
 export default function UsersPage() {
   const qc = useQueryClient();
   const hasPermission = useAuthStore((s) => s.hasPermission);
-  const canWrite = hasPermission('userManagement', 'write');
+  // Each button follows its own toggle, exactly as the API enforces it (catalog v2):
+  // Edit User → general fields; Assign → reporting manager + functional roles;
+  // Approve → activate / deactivate / change roles; Reset Password → reset.
+  const canEdit = hasPermission('userManagement', 'edit');
+  const canAssign = hasPermission('userManagement', 'assign');
   const canApprove = hasPermission('userManagement', 'approve');
+  const canResetPassword = hasPermission('userManagement', 'reset_password');
   const canPrint = hasPermission('userManagement', 'print');
   const canExport = hasPermission('userManagement', 'export');
   // Each header action is gated on its OWN granular permission so a toggle in Roles &
@@ -197,7 +202,7 @@ export default function UsersPage() {
   const canBulkUpload = rawUM.bulk_upload === true;
   const canCreateRequest = rawUM.create === true;
   const canViewRequests = hasPermission('userRequests', 'view');
-  const canAct = canWrite || canApprove;
+  const canOpenEdit = canEdit || canAssign || canApprove;
 
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
@@ -220,6 +225,8 @@ export default function UsersPage() {
 
   // CR-12: read-only View dialog
   const [viewUser, setViewUser] = useState<UserRow | null>(null);
+  // The detail carries the Reporting Manager's name (the list row has only the id).
+  const viewDetail = useQuery({ queryKey: ['user-detail', viewUser?.id], queryFn: () => svc.users.get(viewUser!.id), enabled: !!viewUser?.supervisorId });
   // Lifecycle removed from the Users module (kept commented for easy restore):
   // const [lifecycleUser, setLifecycleUser] = useState<UserRow | null>(null);
 
@@ -232,16 +239,18 @@ export default function UsersPage() {
 
   // S4: department filter (dropdown). Applies for every viewer, including org-wide ones.
   const [departmentId, setDepartmentId] = useState('');
-  const deptsQ = useQuery({ queryKey: ['users', 'departments'], queryFn: () => svc.departments.list({ pageSize: 500 }) });
-  const deptOpts = (((deptsQ.data as { data?: Array<{ id: string; name: string }> } | undefined)?.data) ?? []).map((d) => ({ value: d.id, label: d.name }));
+  // Structure lists (filter + create/edit form) come from the Users module's own lookup, so
+  // managing users needs no Master Setup or Roles access.
+  const org = useQuery({ queryKey: ['lookups', 'users-org'], queryFn: () => svc.lookups.org('users') });
+  const opt = (xs: Array<{ id: string; name: string }> | undefined) => (xs ?? []).map((x) => ({ value: x.id, label: x.name }));
+  const deptOpts = opt(org.data?.departments);
 
   const includeInactive = statusFilter !== 'active';
-  const params = { page, pageSize: 50, search: search || undefined, includeInactive, departmentId: departmentId || undefined };
+  const params = { page, pageSize: 50, search: search || undefined, includeInactive, isActive: statusFilter === 'all' ? undefined : statusFilter === 'active', departmentId: departmentId || undefined };
   const { data, isLoading } = useQuery({ queryKey: ['users', params], queryFn: () => svc.users.list(params) });
 
-  // CR-12: the "Inactive only" view is the inactive subset of an includeInactive query.
   const rawRows = (data?.data ?? []) as unknown as UserRow[];
-  const rows = statusFilter === 'inactive' ? rawRows.filter((r) => !r.isActive) : rawRows;
+  const rows = rawRows;
 
   // CR-13: mandatory-field gating for the create/edit forms.
   // D8: username is auto-generated server-side (not required here). D9: email mandatory.
@@ -249,33 +258,21 @@ export default function UsersPage() {
     !!form.fullName && !!form.employeeId && !!form.email && !!form.departmentId && !!form.locationId && form.roleIds.length > 0;
   const editFormValid = !!editForm.fullName && !!editForm.departmentId && !!editForm.locationId;
 
-  const departments = useQuery({ queryKey: ['departments', 'all'], queryFn: () => svc.departments.list({ pageSize: 200 }) });
-  const locations = useQuery({ queryKey: ['locations', 'all'], queryFn: () => svc.locations.list({ pageSize: 200 }) });
-  const roles = useQuery({ queryKey: ['roles', 'all'], queryFn: () => svc.roles.list({ pageSize: 200 }) });
-  // D2: Reporting Manager picker shows ACTIVE users only (no include-inactive option).
-  const allUsers = useQuery({
-    queryKey: ['users', 'supervisors'],
-    queryFn: () => svc.users.list({ pageSize: 500, includeInactive: false }),
-  });
-  const designations = useQuery({ queryKey: ['designations', 'all'], queryFn: () => svc.master.listDesignations({ pageSize: 200 }) });
+  const deptPickOpts = opt(org.data?.departments);
+  const locOpts = opt(org.data?.locations);
+  const roleOpts = opt(org.data?.roles);
+  const desigOpts = opt(org.data?.designations);
+  // D2: Reporting Manager picker shows ACTIVE users only, from EVERY department — through its
+  // own lookup (Create / Edit / Assign), not the Users list, which a department-scoped viewer
+  // sees only for their own department although a manager often sits in another.
+  const canPickManager = ['create', 'edit', 'assign'].some((a) => hasPermission('userManagement', a));
+  const managers = useQuery({ queryKey: ['lookups', 'managers'], queryFn: () => svc.lookups.managers(), enabled: canPickManager });
 
-  // Reporting Manager options = active users, rich label (name · ID · dept · roles), self excluded.
-  type SupRow = { id: string; fullName: string; employeeId: string; departmentName?: string | null; functionalRoleNames?: string[]; isActive?: boolean };
+  // Reporting Manager options = active users, labelled name · ID · department, self excluded.
   const supervisorOptions = (excludeId?: string): SearchOption[] =>
-    ((allUsers.data?.data ?? []) as SupRow[])
-      .filter((u) => u.id !== excludeId && u.isActive !== false)
-      .map((u) => ({
-        value: u.id,
-        label: `${u.fullName} (${u.employeeId})`,
-        sublabel:
-          [
-            u.departmentName,
-            u.functionalRoleNames?.length ? u.functionalRoleNames.join(', ') : null,
-            u.isActive === false ? 'Inactive' : 'Active',
-          ]
-            .filter(Boolean)
-            .join(' · ') || undefined,
-      }));
+    (managers.data ?? [])
+      .filter((u) => u.id !== excludeId && u.isActive)
+      .map((u) => ({ value: u.id, label: `${u.fullName} (${u.employeeId})`, sublabel: u.department ?? undefined }));
 
   const actionMutation = useMutation({
     mutationFn: ({ action, id, body }: { action: ActionKind; id: string; body: unknown }) => svc.users[action](id, body),
@@ -427,7 +424,7 @@ export default function UsersPage() {
           <Button size="sm" variant="outline" onClick={() => setLifecycleUser(r)}>
             Lifecycle
           </Button> */}
-          {canWrite && (
+          {canOpenEdit && (
             <Button size="sm" variant="outline" onClick={() => openEditUser(r)}>
               Edit
             </Button>
@@ -442,7 +439,7 @@ export default function UsersPage() {
                 Activate
               </Button>
             ))}
-          {canAct && (
+          {canResetPassword && (
             <Button size="sm" variant="outline" onClick={() => openAction('resetPassword', r)}>
               Reset Password
             </Button>
@@ -537,7 +534,7 @@ export default function UsersPage() {
         loading={isLoading}
         page={data?.page ?? page}
         pageSize={data?.pageSize ?? 50}
-        total={statusFilter === 'inactive' ? rows.length : data?.total ?? 0}
+        total={data?.total ?? 0}
         onPageChange={setPage}
         emptyText="No users found."
       />
@@ -587,8 +584,8 @@ export default function UsersPage() {
             <dt className="font-medium text-slate-500">Reporting Manager</dt>
             <dd className="col-span-2">
               {(() => {
-                const sup = ((allUsers.data?.data ?? []) as { id: string; fullName: string; employeeId: string }[]).find((u) => u.id === viewUser.supervisorId);
-                return sup ? `${sup.fullName} (${sup.employeeId})` : '—';
+                const d = viewDetail.data as { supervisorName?: string | null; supervisorEmployeeId?: string | null } | undefined;
+                return d?.supervisorName ? `${d.supervisorName}${d.supervisorEmployeeId ? ` (${d.supervisorEmployeeId})` : ''}` : viewUser.supervisorId ? '…' : '—';
               })()}
             </dd>
             <dt className="font-medium text-slate-500">Roles</dt>
@@ -617,6 +614,16 @@ export default function UsersPage() {
           </>
         }
       >
+        {!(canEdit && canAssign) && (
+          <p className="mb-3 rounded-md bg-slate-50 px-3 py-2 text-xs text-slate-600">
+            {canEdit
+              ? 'You can edit these details. Reporting manager and functional roles need the Assign permission.'
+              : canAssign
+                ? 'You can change the reporting manager and functional roles. Other details need the Edit User permission.'
+                : 'You can change roles only. Other details need the Edit User or Assign permission.'}
+          </p>
+        )}
+        <div className={canEdit ? undefined : 'pointer-events-none opacity-60'} aria-disabled={!canEdit}>
         <Field label="Full Name" required error={!editForm.fullName ? 'Full name is required.' : undefined}>
           <Input value={editForm.fullName} onChange={(e) => setEditForm((f) => ({ ...f, fullName: e.target.value }))} />
         </Field>
@@ -629,7 +636,7 @@ export default function UsersPage() {
         <Field label="Department" required error={!editForm.departmentId ? 'Department is required.' : undefined}>
           <Select
             placeholder="Select department…"
-            options={((departments.data?.data ?? []) as { id: string; name: string }[]).map((d) => ({ value: d.id, label: d.name }))}
+            options={deptPickOpts}
             value={editForm.departmentId}
             onChange={(e) => setEditForm((f) => ({ ...f, departmentId: e.target.value }))}
           />
@@ -637,11 +644,13 @@ export default function UsersPage() {
         <Field label="Location" required error={!editForm.locationId ? 'Location is required.' : undefined}>
           <Select
             placeholder="Select location…"
-            options={((locations.data?.data ?? []) as { id: string; name: string }[]).map((l) => ({ value: l.id, label: l.name }))}
+            options={locOpts}
             value={editForm.locationId}
             onChange={(e) => setEditForm((f) => ({ ...f, locationId: e.target.value }))}
           />
         </Field>
+        </div>
+        <div className={canAssign ? undefined : 'pointer-events-none opacity-60'} aria-disabled={!canAssign}>
         <Field label="Reporting Manager">
           <SearchableSelect
             placeholder="Select reporting manager…"
@@ -653,17 +662,18 @@ export default function UsersPage() {
         </Field>
         <Field label="Functional Role(s)">
           <MultiSelect
-            options={((designations.data?.data ?? []) as { id: string; displayName: string }[]).map((d) => ({ value: d.id, label: d.displayName }))}
+            options={desigOpts}
             value={editForm.designationIds}
             onChange={(designationIds) => setEditForm((f) => ({ ...f, designationIds }))}
             placeholder="Search functional roles…"
           />
         </Field>
+        </div>
         {/* D3/D4: RBAC roles edited here (approvers only) using the same searchable multi-select. */}
         {canApprove && (
           <Field label="Roles" hint="Changing roles is a controlled action and is recorded as a permission change.">
             <MultiSelect
-              options={((roles.data?.data ?? []) as { id: string; roleName: string }[]).map((r) => ({ value: r.id, label: r.roleName }))}
+              options={roleOpts}
               value={editForm.roleIds}
               onChange={(roleIds) => setEditForm((f) => ({ ...f, roleIds }))}
               placeholder="Search roles…"
@@ -681,7 +691,8 @@ export default function UsersPage() {
           const reason = (signature.reason ?? '').trim();
           if (reason.length < 5) throw new Error('A reason of at least 5 characters is required.');
           const { reason: _r, ...sig } = signature;
-          await updateUserMutation.mutateAsync({
+          // A role holding only Approve edits roles alone; the details call would be refused.
+          if (canEdit || canAssign) await updateUserMutation.mutateAsync({
             id: editUser.id,
             body: {
               fullName: editForm.fullName,
@@ -775,7 +786,7 @@ export default function UsersPage() {
         <Field label="Department" required error={!form.departmentId ? 'Department is required.' : undefined}>
           <Select
             placeholder="Select department…"
-            options={((departments.data?.data ?? []) as { id: string; name: string }[]).map((d) => ({ value: d.id, label: d.name }))}
+            options={deptPickOpts}
             value={form.departmentId}
             onChange={(e) => setForm((f) => ({ ...f, departmentId: e.target.value }))}
           />
@@ -783,7 +794,7 @@ export default function UsersPage() {
         <Field label="Location" required error={!form.locationId ? 'Location is required.' : undefined}>
           <Select
             placeholder="Select location…"
-            options={((locations.data?.data ?? []) as { id: string; name: string }[]).map((l) => ({ value: l.id, label: l.name }))}
+            options={locOpts}
             value={form.locationId}
             onChange={(e) => setForm((f) => ({ ...f, locationId: e.target.value }))}
           />
@@ -799,7 +810,7 @@ export default function UsersPage() {
         </Field>
         <Field label="Functional Role(s)">
           <MultiSelect
-            options={((designations.data?.data ?? []) as { id: string; displayName: string }[]).map((d) => ({ value: d.id, label: d.displayName }))}
+            options={desigOpts}
             value={form.designationIds}
             onChange={(designationIds) => setForm((f) => ({ ...f, designationIds }))}
             placeholder="Search functional roles…"
@@ -807,7 +818,7 @@ export default function UsersPage() {
         </Field>
         <Field label="Roles" required error={form.roleIds.length === 0 ? 'At least one role is required.' : undefined}>
           <MultiSelect
-            options={((roles.data?.data ?? []) as { id: string; roleName: string }[]).map((r) => ({ value: r.id, label: r.roleName }))}
+            options={roleOpts}
             value={form.roleIds}
             onChange={(roleIds) => setForm((f) => ({ ...f, roleIds }))}
             placeholder="Search roles…"

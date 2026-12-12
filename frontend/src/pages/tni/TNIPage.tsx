@@ -246,7 +246,9 @@ function RequirementMatrix() {
 
 export default function TNIPage() {
   const qc = useQueryClient();
-  const canWrite = useAuthStore((s) => s.hasPermission)('tni', 'write');
+  // New TNI → Create; edit / withdraw / archive / restore → Edit (as the API enforces).
+  const canCreate = useAuthStore((s) => s.hasPermission)('tni', 'create');
+  const canWrite = useAuthStore((s) => s.hasPermission)('tni', 'edit');
   const canApprove = useAuthStore((s) => s.hasPermission)('tni', 'approve');
   const canExport = useAuthStore((s) => s.hasPermission)('tni', 'export');
   const canPrint = useAuthStore((s) => s.hasPermission)('tni', 'print');
@@ -265,10 +267,15 @@ export default function TNIPage() {
   const [editReason, setEditReason] = useState('');
   const [archiveTni, setArchiveTni] = useState<TNI | null>(null);
 
-  const { data: users } = useQuery({ queryKey: ['users', 'all'], queryFn: () => svc.users.list({ pageSize: 200 }) });
-  const { data: topics } = useQuery({ queryKey: ['topics', 'all'], queryFn: () => svc.topics.list({ pageSize: 200 }) });
-  const userOptions = ((users?.data ?? []) as { id: string; fullName: string }[]).map((u) => ({ value: u.id, label: u.fullName }));
-  const topicOptions = ((topics?.data ?? []) as { id: string; title: string }[]).map((t) => ({ value: t.id, label: t.title }));
+  // The New TNI pickers come from TNI's own lookups (guarded by Create TNI), not from the
+  // Users / Courses modules — so a TNI creator needs no access to those modules.
+  const { data: people } = useQuery({ queryKey: ['lookups', 'tni', 'people'], queryFn: () => svc.lookups.people('tni'), enabled: canCreate });
+  const { data: courses } = useQuery({ queryKey: ['lookups', 'tni', 'courses'], queryFn: () => svc.lookups.courses('tni'), enabled: canCreate });
+  const userOptions = (people ?? []).map((u) => ({
+    value: u.id,
+    label: `${u.fullName} (${u.employeeId})${u.department ? ` · ${u.department}` : ''}`,
+  }));
+  const topicOptions = (courses ?? []).map((t) => ({ value: t.id, label: `${t.code} – ${t.title}` }));
 
   const { data, isLoading } = useQuery({
     queryKey: ['tni', { page, status }],
@@ -411,7 +418,7 @@ export default function TNIPage() {
                 }}
               />
             )}
-            {canWrite && view === 'requests' && (
+            {canCreate && view === 'requests' && (
               <Button onClick={() => setCreating(true)}>
                 <Plus className="h-4 w-4" /> New TNI
               </Button>

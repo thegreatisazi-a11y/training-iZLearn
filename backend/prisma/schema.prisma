@@ -79,6 +79,15 @@ model Role {
   /// roleName — so production may rebuild every other role from scratch, under any name,
   /// without breaking authorization. Nothing in the code matches on a role NAME.
   isSystem    Boolean  @default(false)
+  /// Which built-in baseline this role started as ('superAdmin' | 'supervisor' | 'trainer' |
+  /// 'trainee'), stamped once by the seed / permission catalog v2 migration. Lets Restore
+  /// Default find the factory matrix after a rename. Null for custom roles.
+  factoryKey  String?
+  /// "Save as Default" in Roles & Access Control: the matrix Restore Default returns to.
+  /// Takes precedence over the factory matrix. Set only through the e-signed endpoint.
+  defaultPermissions Json?
+  defaultSavedAt     DateTime?
+  defaultSavedBy     String?
   isActive    Boolean  @default(true)
   isDeleted   Boolean  @default(false)
   createdAt   DateTime @default(now())

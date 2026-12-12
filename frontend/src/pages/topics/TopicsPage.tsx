@@ -1,13 +1,14 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Plus, Eye, Pencil, Archive, Download, Printer, Trash2, RotateCcw } from 'lucide-react';
+import { Plus, Eye, Pencil, Archive, Download, Printer, Trash2, RotateCcw, Copy } from 'lucide-react';
 import { trainingType } from '@izlearn/shared';
 import { PageHeader } from '@/components/common/PageHeader';
 import { ExportMenu } from '@/components/common/ExportMenu';
 import { DataTable, Column } from '@/components/common/DataTable';
 import { ESignatureModal, type ESignaturePayload } from '@/components/common/ESignatureModal';
 import { ReasonForChangeDialog } from '@/components/common/ReasonForChangeDialog';
+import { CloneCourseDialog } from '@/components/common/CloneCourseDialog';
 import { MultiSelect } from '@/components/common/MultiSelect';
 import { Dialog } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
@@ -95,6 +96,8 @@ export default function TopicsPage() {
   const canArchive = can('courseManagement', 'archive');
   const canExport = can('courseManagement', 'export');
   const canPrint = can('courseManagement', 'print');
+  const canClone = can('courseManagement', 'clone');
+  const [cloneTarget, setCloneTarget] = useState<{ id: string; title: string; topicCode?: string | null } | null>(null);
 
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
@@ -276,6 +279,7 @@ export default function TopicsPage() {
             {canArchive && (r.status === 'DRAFT' || r.status === 'UNDER_REVIEW') && (
               <Button size="sm" variant="ghost" title="Delete" onClick={() => setDeleteTarget(r)}><Trash2 className="h-4 w-4 text-red-600" /></Button>
             )}
+            {canClone && <Button size="sm" variant="ghost" title="Clone as a new draft" onClick={() => setCloneTarget(r)}><Copy className="h-4 w-4" /></Button>}
             {canExport && <Button size="sm" variant="ghost" title="Export (CSV)" onClick={() => exportOne(r)}><Download className="h-4 w-4" /></Button>}
             {canPrint && <Button size="sm" variant="ghost" title="Print" onClick={() => printOne(r)}><Printer className="h-4 w-4" /></Button>}
           </div>
@@ -347,6 +351,7 @@ export default function TopicsPage() {
       />
 
       {/* Archive (e-signature + reason) */}
+      <CloneCourseDialog course={cloneTarget} onClose={() => setCloneTarget(null)} />
       <ESignatureModal
         open={!!archiveTarget}
         onClose={() => setArchiveTarget(null)}

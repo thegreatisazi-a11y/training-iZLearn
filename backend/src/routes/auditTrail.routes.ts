@@ -6,7 +6,7 @@ import { requirePermission } from '../middlewares/rbac.middleware';
 const router = Router();
 router.use(authenticate);
 
-router.get('/', requirePermission('auditTrail', 'read'), c.list);
+router.get('/', requirePermission('auditTrail', 'view'), c.list);
 router.post('/export', requirePermission('auditTrail', 'export'), c.exportAudit);
 
 export default router;

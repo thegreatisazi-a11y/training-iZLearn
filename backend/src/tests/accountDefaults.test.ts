@@ -8,6 +8,10 @@ describe('new account defaults', () => {
     ['alice McDonald', 'Alice McDonald'],
     ['ravi KUMAR', 'Ravi Kumar'],
     ['élise durand', 'Élise Durand'],
+    ['SEAN O\'BRIEN', 'Sean O\'Brien'],
+    ['ANNE-MARIE DSOUZA', 'Anne-Marie Dsouza'],
+    ['jean-paul', 'Jean-paul'],
+    ['R. K. NARAYAN', 'R. K. Narayan'],
   ])('capitalizes name initials: %s', (input, expected) => {
     expect(normalizePersonName(input)).toBe(expected);
   });

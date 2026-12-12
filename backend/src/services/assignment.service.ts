@@ -8,6 +8,7 @@ import { hasCompletedRequiredReading } from './materialView.service';
 import { startOfDay } from '../utils/dateUtils';
 import { isVisiblePersonalTraining } from '../utils/personalTrainingVisibility';
 import { hasOrgWideScope } from '../utils/accessScope';
+import { hasPermission } from '../utils/permissions';
 import type { PermissionMatrix } from '@izlearn/shared';
 import type { Request } from 'express';
 import type {
@@ -180,10 +181,12 @@ export async function createAssignment(input: CreateAssignmentInput, assignedBy:
   return created;
 }
 
-export async function listAssignments(q: PaginationQuery & { userId?: string; topicId?: string; status?: string }) {
+export async function listAssignments(q: PaginationQuery & { userId?: string; topicId?: string; status?: string }, visibleUserIds?: string[]) {
   const where: Prisma.TrainingAssignmentWhereInput = {
     isDeleted: false,
-    ...(q.userId ? { userId: q.userId } : {}),
+    ...(visibleUserIds
+      ? { userId: { in: q.userId ? visibleUserIds.filter((id) => id === q.userId) : visibleUserIds } }
+      : q.userId ? { userId: q.userId } : {}),
     ...(q.topicId ? { topicId: q.topicId } : {}),
     ...(q.status ? { status: q.status as Prisma.EnumAssignmentStatusFilter['equals'] } : {}),
   };
@@ -214,8 +217,10 @@ export async function listAssignments(q: PaginationQuery & { userId?: string; to
   return { data, total, page: q.page, pageSize: q.pageSize };
 }
 
-export async function getAssignment(id: string) {
-  const a = await prisma.trainingAssignment.findFirst({ where: { id, isDeleted: false } });
+export async function getAssignment(id: string, visibleUserIds?: string[]) {
+  const a = await prisma.trainingAssignment.findFirst({
+    where: { id, isDeleted: false, ...(visibleUserIds ? { userId: { in: visibleUserIds } } : {}) },
+  });
   if (!a) throw AppError.notFound('Assignment not found');
   return a;
 }
@@ -335,10 +340,20 @@ export async function listMyTrainings(userId: string) {
   });
 }
 
-export async function updateAssignment(id: string, input: UpdateAssignmentInput) {
+export async function updateAssignment(id: string, input: UpdateAssignmentInput, req: Request) {
   const existing = await getAssignment(id);
   if (existing.status === 'NOT_REQUIRED' || input.status === 'NOT_REQUIRED') {
     throw AppError.conflict('Use My Team to manage a not-required training exception.');
+  }
+  // Recording a completion or a waiver is a controlled act, not an edit: it needs the
+  // "Record Completion / Waive" toggle and an electronic signature (21 CFR 11.10(e)).
+  // Before permission catalog v2, any schedule editor could set COMPLETED/WAIVED here
+  // unsigned.
+  if ((input.status === 'COMPLETED' || input.status === 'WAIVED') && input.status !== existing.status) {
+    if (!hasPermission(req.user!.permissions, 'scheduling', 'complete')) {
+      throw AppError.forbidden('Record Completion / Waive permission is required to mark training completed or waived.');
+    }
+    await signFromRequest(req, 'TrainingAssignment', id, 'Approved');
   }
   return prisma.trainingAssignment.update({
     where: { id },

@@ -4,6 +4,8 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Download, Trash2, Eye, Upload, Bookmark, RefreshCw, X } from 'lucide-react';
 import { ALLOWED_MATERIAL_EXTENSIONS } from '@izlearn/shared';
 import { PageHeader } from '@/components/common/PageHeader';
+import { ExportMenu } from '@/components/common/ExportMenu';
+import { printDocument, downloadDocumentPdf } from '@/lib/printDocument';
 import { DataTable, Column } from '@/components/common/DataTable';
 import { FileUpload } from '@/components/common/FileUpload';
 import { ReasonForChangeDialog } from '@/components/common/ReasonForChangeDialog';
@@ -36,10 +38,19 @@ export default function MaterialLibraryPage() {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const hasPermission = useAuthStore((s) => s.hasPermission);
-  const canWrite = hasPermission('materialManagement', 'write');
-  const canBulkUpload = hasPermission('materialManagement', 'create') || canWrite;
-  // BUG-10: explicit downloads are limited to material managers (download permission).
-  const canDownload = canWrite || hasPermission('courseManagement', 'write');
+  // Each action follows its own Material Library toggle (catalog v2): upload → Create,
+  // training instruction → Edit, delete → Archive.
+  const canCreate = hasPermission('materialManagement', 'create');
+  const canEdit = hasPermission('materialManagement', 'edit');
+  const canArchive = hasPermission('materialManagement', 'archive');
+  const canBulkUpload = canCreate;
+  const canPrint = hasPermission('materialManagement', 'print');
+  const canExport = hasPermission('materialManagement', 'export');
+  // Downloading a file is for material/course managers — the same rule as the API
+  // (canManageMaterials in trainingMaterial.controller.ts).
+  const canDownload =
+    ['create', 'edit', 'archive'].some((a) => hasPermission('materialManagement', a)) ||
+    ['create', 'edit', 'clone', 'approve', 'archive'].some((a) => hasPermission('courseManagement', a));
   const bulkInputRef = useRef<HTMLInputElement>(null);
   // Live upload progress for the single-file course upload, the library bulk upload,
   // and the training-instruction replace (each a separate request).
@@ -203,7 +214,7 @@ export default function MaterialLibraryPage() {
         <div className="flex justify-end gap-2">
           {/* Compact icon: mark a library file (no owning topic) as the global instruction.
               Managing the current instruction (update/remove) lives in the banner above. */}
-          {canWrite && !r.isInstruction && !r.isObsolete && r.isCurrentVersion && !r.topicId && (
+          {canEdit && !r.isInstruction && !r.isObsolete && r.isCurrentVersion && !r.topicId && (
             <button
               type="button"
               title="Set as training instruction"
@@ -231,7 +242,7 @@ export default function MaterialLibraryPage() {
               <Download className="h-4 w-4" /> Download
             </button>
           )}
-          {canWrite && (
+          {canArchive && (
             <button className="text-red-600 hover:text-red-700" onClick={() => setDeleting(r)} aria-label="Delete">
               <Trash2 className="h-4 w-4" />
             </button>
@@ -247,8 +258,17 @@ export default function MaterialLibraryPage() {
         title="Material Library"
         description="Controlled training documents"
         actions={
-          canBulkUpload ? (
+          (canBulkUpload || canPrint || canExport) ? (
             <>
+              {(canPrint || canExport) && <ExportMenu
+                formats={[...(canExport ? (['csv', 'excel', 'pdf'] as const) : []), ...(canPrint ? (['print'] as const) : [])]}
+                onSelect={(format) => {
+                  const filters = { search, fileType, topicId: filterTopicId };
+                  if (format === 'print') return void printDocument('materials', filters);
+                  if (format === 'pdf') return void downloadDocumentPdf('materials-export', filters);
+                  void svc.tableExport('materials', filters, format === 'excel' ? 'xlsx' : 'csv').catch((e) => toast.error(apiError(e)));
+                }} />}
+              {canBulkUpload && <>
               <input
                 ref={bulkInputRef}
                 type="file"
@@ -261,8 +281,9 @@ export default function MaterialLibraryPage() {
                 <Upload className="mr-2 h-4 w-4" />
                 {bulkUploadMut.isPending ? `Uploading… ${bulkPct ?? 0}%` : 'Bulk Upload'}
               </Button>
+              </>}
             </>
-          ) : undefined
+          ) : null
         }
       />
 
@@ -282,7 +303,7 @@ export default function MaterialLibraryPage() {
       {/* Global training-instruction manager — one compact banner instead of widening
           every table row. Update/Remove live here; "Set as instruction" is a small icon
           on eligible library rows below. */}
-      {canWrite && (
+      {canEdit && (
         <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3">
           <div className="flex min-w-0 items-center gap-2 text-sm">
             <Bookmark className="h-4 w-4 shrink-0 text-primary" />
@@ -311,7 +332,7 @@ export default function MaterialLibraryPage() {
         </div>
       )}
 
-      {canWrite && (
+      {canCreate && (
         <Card className="mb-5">
           <CardContent>
             <div className="flex flex-wrap items-end gap-3">
@@ -370,7 +391,7 @@ export default function MaterialLibraryPage() {
       </div>
 
       {/* Bulk action bar — appears once one or more rows are selected. */}
-      {canWrite && selected.size > 0 && (
+      {canArchive && selected.size > 0 && (
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-sm">
           <span className="font-medium text-slate-700">{selected.size} selected</span>
           <div className="flex gap-2">
@@ -391,7 +412,7 @@ export default function MaterialLibraryPage() {
         total={data?.total}
         onPageChange={setPage}
         emptyText="No materials found."
-        selectable={canWrite}
+        selectable={canArchive}
         selectedIds={selected}
         onToggleRow={toggleRow}
         onToggleAll={toggleAll}

@@ -48,18 +48,15 @@ export default function ReportsPage() {
   const typeOpts = useMemo(() => typeMeta.map((t) => ({ value: t.type, label: labelFor(t.type) })), [typeMeta]);
 
   // R1: dropdown data for the filters (replaces the old free-text ID inputs).
-  const topicsQ = useQuery({ queryKey: ['reports', 'topics'], queryFn: () => svc.topics.list({ pageSize: 500 }) });
-  const usersQ = useQuery({ queryKey: ['reports', 'users'], queryFn: () => svc.users.list({ pageSize: 1000 }) });
-  const deptsQ = useQuery({ queryKey: ['reports', 'depts'], queryFn: () => svc.departments.list({ pageSize: 500 }) });
-  const locsQ = useQuery({ queryKey: ['reports', 'locs'], queryFn: () => svc.locations.list({ pageSize: 500 }) });
-  const desigsQ = useQuery({ queryKey: ['reports', 'desigs'], queryFn: () => svc.master.listDesignations({ pageSize: 500 }) });
-
-  const rowsOf = (r: unknown): Array<Record<string, unknown>> => ((r as { data?: unknown } | undefined)?.data as Array<Record<string, unknown>>) ?? [];
-  const topicOpts = useMemo(() => rowsOf(topicsQ.data).map((t) => ({ value: String(t.id), label: `${(t.topicNumber ?? t.topicCode ?? '') as string} ${(t.title ?? '') as string}`.trim() })), [topicsQ.data]);
-  const userOpts = useMemo(() => rowsOf(usersQ.data).map((u) => ({ value: String(u.id), label: `${u.fullName as string}${u.employeeId ? ` (${u.employeeId as string})` : ''}` })), [usersQ.data]);
-  const deptOpts = useMemo(() => rowsOf(deptsQ.data).map((d) => ({ value: String(d.id), label: String(d.name ?? d.id) })), [deptsQ.data]);
-  const locOpts = useMemo(() => rowsOf(locsQ.data).map((l) => ({ value: String(l.id), label: String(l.name ?? l.id) })), [locsQ.data]);
-  const desigOpts = useMemo(() => rowsOf(desigsQ.data).map((d) => ({ value: String(d.id), label: String(d.displayName ?? d.id) })), [desigsQ.data]);
+  // All filter lists come from Reports' own lookup (guarded by View Reports), so running a
+  // report needs no access to Users, Courses or Master Setup. People follow the report scope.
+  const filtersQ = useQuery({ queryKey: ['reports', 'filters'], queryFn: () => svc.lookups.reportFilters() });
+  const f = filtersQ.data;
+  const topicOpts = useMemo(() => (f?.courses ?? []).map((t) => ({ value: t.id, label: `${t.code} ${t.title}`.trim() })), [f]);
+  const userOpts = useMemo(() => (f?.people ?? []).map((u) => ({ value: u.id, label: `${u.fullName} (${u.employeeId})${u.isActive ? '' : ' · Inactive'}` })), [f]);
+  const deptOpts = useMemo(() => (f?.departments ?? []).map((d) => ({ value: d.id, label: d.name })), [f]);
+  const locOpts = useMemo(() => (f?.locations ?? []).map((l) => ({ value: l.id, label: l.name })), [f]);
+  const desigOpts = useMemo(() => (f?.designations ?? []).map((d) => ({ value: d.id, label: d.name })), [f]);
 
   const [type, setType] = useState('');
   const [from, setFrom] = useState('');

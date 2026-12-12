@@ -16,7 +16,11 @@ export default function MaterialViewerPage() {
   const type = params.get('type') || undefined;
   // BUG-10: only users with material download permission see the Download button.
   const hasPermission = useAuthStore((s) => s.hasPermission);
-  const canDownload = hasPermission('materialManagement', 'write') || hasPermission('courseManagement', 'write');
+// Downloading a file is for material/course managers — the same rule as the API
+  // (canManageMaterials in trainingMaterial.controller.ts).
+  const canDownload =
+    ['create', 'edit', 'archive'].some((a) => hasPermission('materialManagement', a)) ||
+    ['create', 'edit', 'clone', 'approve', 'archive'].some((a) => hasPermission('courseManagement', a));
 
   return (
     <div className="flex h-[calc(100vh-2rem)] flex-col">

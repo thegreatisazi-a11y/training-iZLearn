@@ -60,14 +60,14 @@ function AddTeamMemberDialog({ open, onClose, supervisorId }: { open: boolean; o
   const [form, setForm] = useState({ ...EMPTY_ADD, departmentId: me?.departmentId ?? '', locationId: me?.locationId ?? '' });
   const [error, setError] = useState('');
 
-  const departments = useQuery({ queryKey: ['departments', 'all'], queryFn: () => svc.departments.list({ pageSize: 200 }), enabled: open });
-  const locations = useQuery({ queryKey: ['locations', 'all'], queryFn: () => svc.locations.list({ pageSize: 200 }), enabled: open });
-  const roles = useQuery({ queryKey: ['roles', 'all'], queryFn: () => svc.roles.list({ pageSize: 200 }), enabled: open });
-  const designations = useQuery({ queryKey: ['designations', 'all'], queryFn: () => svc.master.listDesignations({ pageSize: 200 }), enabled: open });
-  const deptOpts = ((departments.data?.data ?? []) as { id: string; name: string }[]).map((d) => ({ value: d.id, label: d.name }));
-  const locOpts = ((locations.data?.data ?? []) as { id: string; name: string }[]).map((l) => ({ value: l.id, label: l.name }));
-  const roleOpts = ((roles.data?.data ?? []) as { id: string; roleName: string }[]).map((r) => ({ value: r.id, label: r.roleName }));
-  const desigOpts = ((designations.data?.data ?? []) as { id: string; displayName: string }[]).map((d) => ({ value: d.id, label: d.displayName }));
+  // Structure lists come from My Team's own lookup, so adding a member needs no Users,
+  // Roles or Master Setup access.
+  const org = useQuery({ queryKey: ['lookups', 'team-org'], queryFn: () => svc.lookups.org('team'), enabled: open });
+  const opt = (xs: Array<{ id: string; name: string }> | undefined) => (xs ?? []).map((x) => ({ value: x.id, label: x.name }));
+  const deptOpts = opt(org.data?.departments);
+  const locOpts = opt(org.data?.locations);
+  const roleOpts = opt(org.data?.roles);
+  const desigOpts = opt(org.data?.designations);
 
   const valid = !!form.fullName && !!form.employeeId && !!form.email && !!form.departmentId && !!form.locationId && form.roleIds.length > 0;
 
@@ -156,13 +156,14 @@ function EditTeamMemberDialog({ member, onClose }: { member: TeamMember | null; 
   const [form, setForm] = useState({ fullName: '', email: '', departmentId: '', locationId: '', designationIds: [] as string[], userType: 'INTERNAL' });
   const [signOpen, setSignOpen] = useState(false);
 
-  const detail = useQuery({ queryKey: ['user-detail', member?.id], queryFn: () => svc.users.get(member!.id), enabled: open });
-  const departments = useQuery({ queryKey: ['departments', 'all'], queryFn: () => svc.departments.list({ pageSize: 200 }), enabled: open });
-  const locations = useQuery({ queryKey: ['locations', 'all'], queryFn: () => svc.locations.list({ pageSize: 200 }), enabled: open });
-  const designations = useQuery({ queryKey: ['designations', 'all'], queryFn: () => svc.master.listDesignations({ pageSize: 200 }), enabled: open });
-  const deptOpts = ((departments.data?.data ?? []) as { id: string; name: string }[]).map((d) => ({ value: d.id, label: d.name }));
-  const locOpts = ((locations.data?.data ?? []) as { id: string; name: string }[]).map((l) => ({ value: l.id, label: l.name }));
-  const desigOpts = ((designations.data?.data ?? []) as { id: string; displayName: string }[]).map((d) => ({ value: d.id, label: d.displayName }));
+  // Member detail and structure lists come through My Team's own routes (Edit Team Member /
+  // View Assigned Team), not GET /users/:id, so editing a team member needs no Users access.
+  const detail = useQuery({ queryKey: ['team-member-detail', member?.id], queryFn: () => svc.users.getTeamMember(member!.id), enabled: open });
+  const org = useQuery({ queryKey: ['lookups', 'team-org'], queryFn: () => svc.lookups.org('team'), enabled: open });
+  const opt = (xs: Array<{ id: string; name: string }> | undefined) => (xs ?? []).map((x) => ({ value: x.id, label: x.name }));
+  const deptOpts = opt(org.data?.departments);
+  const locOpts = opt(org.data?.locations);
+  const desigOpts = opt(org.data?.designations);
 
   useEffect(() => {
     const u = detail.data as Record<string, unknown> | undefined;
@@ -245,6 +246,9 @@ export default function MyTeamPage() {
   // S5: edit / deactivate a team member — each its own permission (hierarchy-enforced server-side).
   const canEditMember = teamPerms.edit === true;
   const canDeactivateMember = teamPerms.deactivate === true;
+  // Reset Team Password (team:reset_password) — before catalog v2 there was no toggle and
+  // the button showed for everyone; the API now refuses it without the toggle.
+  const canResetMember = teamPerms.reset_password === true;
   const [search, setSearch] = useState('');
   const [addOpen, setAddOpen] = useState(false);
   const [editTarget, setEditTarget] = useState<TeamMember | null>(null);
@@ -342,10 +346,12 @@ export default function MyTeamPage() {
               <UserX className="h-4 w-4" /> Deactivate
             </Button>
           )}
-          {/* #5: reset a DIRECT report's password. */}
-          <Button size="sm" variant="outline" onClick={() => setResetTarget(r)}>
-            <KeyRound className="h-4 w-4" /> Reset Password
-          </Button>
+          {/* #5: reset a team member's password (team:reset_password). */}
+          {canResetMember && r.id !== me?.id && (
+            <Button size="sm" variant="outline" onClick={() => setResetTarget(r)}>
+              <KeyRound className="h-4 w-4" /> Reset Password
+            </Button>
+          )}
         </div>
       ),
     },

@@ -21,6 +21,12 @@ export interface ReportFilters {
   from?: Date;
   to?: Date;
   includeInactive?: boolean;
+  /**
+   * Whose rows the requester may see — set by the controller from the requester's
+   * permissions, NEVER from the query string. Undefined = org-wide ("View All Reports");
+   * otherwise the requester and their direct reports. Every per-person report honours it.
+   */
+  scopeUserIds?: Set<string>;
 }
 
 interface ReportData {
@@ -160,6 +166,7 @@ export async function buildReport(type: ReportType, f: ReportFilters): Promise<R
   const matchesUserScope = (id: string) => {
     const u = m.users.get(id);
     if (!u) return false;
+    if (f.scopeUserIds && !f.scopeUserIds.has(u.id)) return false;
     // A specific user filter narrows EVERY user-based report to that person (applied here
     // so it works uniformly, not only in the reports that special-case it).
     if (f.userId && u.id !== f.userId) return false;
@@ -456,6 +463,9 @@ export async function buildReport(type: ReportType, f: ReportFilters): Promise<R
       };
     }
 
+    // Gated in the controller on Audit Trail → View (it is the audit trail, whatever the
+    // Reports scope), and organisation-wide by nature — the audit trail has no team scope.
+    // 'feedback-analysis' is unscoped too: it shows only per-form response COUNTS.
     case 'audit-trail': {
       // No row cap here: the export layer applies the platform-wide limits (CSV
       // unbounded, Excel capped and SAID SO, PDF capped and said so), matching the
@@ -488,7 +498,8 @@ export async function buildReport(type: ReportType, f: ReportFilters): Promise<R
 
     case 'induction': {
       const inductionTopics = new Set([...m.topics.values()].filter((t) => t.trainingType === 'INDUCTION').map((t) => t.id));
-      const certs = await prisma.certificate.findMany({ where: { isDeleted: false, certificateType: 'INDUCTION' } });
+      const certs = (await prisma.certificate.findMany({ where: { isDeleted: false, certificateType: 'INDUCTION' } }))
+        .filter((c) => !f.scopeUserIds || f.scopeUserIds.has(c.userId));
       const rows = certs.map((c) => ({
         _userId: c.userId, _topicId: c.topicId,
         employee: m.users.get(c.userId)?.fullName ?? '',
@@ -512,6 +523,7 @@ export async function buildReport(type: ReportType, f: ReportFilters): Promise<R
 
     case 'employee-dashboard': {
       if (!f.userId) throw AppError.badRequest('userId is required for the employee dashboard report.');
+      if (f.scopeUserIds && !f.scopeUserIds.has(f.userId)) throw AppError.forbidden('This employee is outside your Reports scope.');
       const a = await prisma.trainingAssignment.findMany({ where: { isDeleted: false, userId: f.userId } });
       const byStatus: Record<string, number> = {};
       for (const x of a) byStatus[x.status] = (byStatus[x.status] ?? 0) + 1;
@@ -557,7 +569,8 @@ export async function buildReport(type: ReportType, f: ReportFilters): Promise<R
       for (const b of bundles) {
         const tIds = topicsByBundle.get(b.id) ?? [];
         const assignments = tIds.length
-          ? await prisma.trainingAssignment.findMany({ where: { isDeleted: false, status: { not: 'NOT_REQUIRED' }, topicId: { in: tIds } } })
+          ? (await prisma.trainingAssignment.findMany({ where: { isDeleted: false, status: { not: 'NOT_REQUIRED' }, topicId: { in: tIds } } }))
+            .filter((a) => !f.scopeUserIds || f.scopeUserIds.has(a.userId))
           : [];
         const completed = assignments.filter((a) => a.status === 'COMPLETED').length;
         const pending = assignments.filter((a) => a.status === 'PENDING' || a.status === 'IN_PROGRESS').length;

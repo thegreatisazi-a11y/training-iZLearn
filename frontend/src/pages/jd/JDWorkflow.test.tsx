@@ -116,11 +116,16 @@ it('keeps returned personal JDs read-only until reissue', async () => {
   expect(container.textContent).toContain('Please correct my responsibilities');
   expect(Array.from(container.querySelectorAll('button')).some((el) => el.textContent?.trim() === 'Submit')).toBe(false);
   expect(container.querySelector('select')).toBeNull();
-  expect(Array.from(container.querySelectorAll('button')).some((el) => el.textContent?.trim() === 'Print')).toBe(false);
+});
+
+it('lets an employee print their OWN JD even without the Print JDs toggle (catalog v2)', async () => {
+  useAuthStore.setState({ user: { id: 'employee', permissions: { jobDescription: { view: false, print: false } } } as any });
+  await show(true); await click('Print');
+  expect(printDocument).toHaveBeenCalledWith('job-description', { id: 'returned' });
 });
 
 it('allows personal JD printing without management-module access when Print is granted', async () => {
-  useAuthStore.setState({ user: { id: 'employee', permissions: { jobDescription: { view: false, read: false, print: true } } } as any });
+  useAuthStore.setState({ user: { id: 'employee', permissions: { jobDescription: { view: false, print: true } } } as any });
   await show(true); await click('Print');
   expect(printDocument).toHaveBeenCalledWith('job-description', { id: 'returned' });
 });

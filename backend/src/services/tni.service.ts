@@ -144,6 +144,11 @@ export async function restoreTNI(id: string) {
 export async function decideTNI(id: string, input: TNIDecisionInput, req: Request) {
   const tni = await getTNI(id);
   if (tni.status !== 'PENDING') throw AppError.conflict('This TNI has already been decided.');
+  // Segregation of duties: whoever raised the TNI, and the employee it is for, cannot be
+  // the one who approves or rejects it.
+  if (tni.createdBy === req.user!.id || tni.identifiedBy === req.user!.id || tni.userId === req.user!.id) {
+    throw AppError.forbidden('You cannot decide a TNI you raised or that is for you.');
+  }
 
   if (input.decision === 'APPROVE') {
     const exception = await prisma.trainingAssignment.findFirst({ where: { userId: tni.userId, topicId: tni.topicId, isDeleted: false, status: 'NOT_REQUIRED' } });

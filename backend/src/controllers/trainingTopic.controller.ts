@@ -3,7 +3,7 @@ import { getOrgInfo } from '../services/systemConfig.service';
 import { parseTableFormat, sendTableExport } from '../utils/exportTable';
 import { asyncHandler, sendSuccess, sendCreated, sendPaginated, AppError } from '../utils/response';
 import { paginationQuery, updateTopicStatusSchema } from '@izlearn/shared';
-import { hasPermission } from '../utils/permissions';
+import { hasAnyPermission, hasPermission } from '../utils/permissions';
 import { recordEvent } from '../services/auditTrail.service';
 import * as svc from '../services/trainingTopic.service';
 import * as historySvc from '../services/topicVersionHistory.service';
@@ -17,9 +17,12 @@ export const formLookups = asyncHandler(async (req: Request, res: Response) => {
   sendSuccess(res, await getCourseFormLookups());
 });
 
-/** Course managers (courseManagement:write) see drafts; everyone else only PUBLISHED (4.3). */
+/**
+ * Course authors see drafts and archived courses; everyone else only PUBLISHED (4.3).
+ * "Author" = any course-changing toggle (exact — no legacy `write` inference).
+ */
 function canManageCourses(req: Request): boolean {
-  return hasPermission(req.user?.permissions, 'courseManagement', 'write');
+  return hasAnyPermission(req.user?.permissions, 'courseManagement', ['create', 'edit', 'clone', 'approve', 'archive']);
 }
 
 export const list = asyncHandler(async (req: Request, res: Response) => {
@@ -50,10 +53,15 @@ export const get = asyncHandler(async (req: Request, res: Response) => {
 
 export const updateStatus = asyncHandler(async (req: Request, res: Response) => {
   const input = updateTopicStatusSchema.parse(req.body);
-  // Archiving (moving a course to Archived/Obsolete) is additionally gated on the
-  // 'archive' verb so the action can be granted independently of plain editing.
-  if (input.status === 'ARCHIVED' && !hasPermission(req.user?.permissions, 'courseManagement', 'archive')) {
-    throw AppError.forbidden('You do not have "archive" permission on courseManagement.');
+  // Archive, and restoring an archived course to Draft, need Archive Course. Every other
+  // status change (publish, unpublish back to draft) is a publishing decision and needs
+  // Publish. Editing alone never changes a course's status.
+  const current = input.status === 'DRAFT' ? (await svc.getTopic(req.params.id, true)).status : null;
+  const needed = input.status === 'ARCHIVED' || current === 'ARCHIVED' ? 'archive' : 'approve';
+  if (!hasPermission(req.user?.permissions, 'courseManagement', needed)) {
+    throw AppError.forbidden(
+      needed === 'archive' ? 'Archive Course permission is required.' : 'Publish permission is required to change a course status.',
+    );
   }
   sendSuccess(res, await svc.updateTopicStatus(req.params.id, input.status, req), `Course ${input.status.toLowerCase()}`);
 });
@@ -78,9 +86,15 @@ export const publishDraftChanges = asyncHandler(async (req: Request, res: Respon
   sendSuccess(res, await svc.publishDraftChanges(req.params.id, req), 'Draft changes published');
 });
 
-export const revise = asyncHandler(async (req: Request, res: Response) => {
-  const topic = await svc.reviseTopic(req.params.id, req);
-  sendCreated(res, topic, 'New course version created');
+// Not routed since permission catalog v2 — see reviseTopic. Kept, not deleted.
+// export const revise = asyncHandler(async (req: Request, res: Response) => {
+//   const topic = await svc.reviseTopic(req.params.id, req);
+//   sendCreated(res, topic, 'New course version created');
+// });
+
+export const clone = asyncHandler(async (req: Request, res: Response) => {
+  const topic = await svc.cloneTopic(req.params.id, req.body, req);
+  sendCreated(res, topic, 'Course cloned as a new draft');
 });
 
 export const remove = asyncHandler(async (req: Request, res: Response) => {

@@ -16,13 +16,16 @@ import { PrismaClient, Prisma } from '@prisma/client';
 import bcrypt from 'bcrypt';
 import { clearBootstrapEmployeeId } from './builtInAdmin';
 import { migrateJdWorkflowPermissions } from './jdWorkflowPermissions';
+import { migratePermissionCatalogV2 } from './permissionCatalogV2';
+import { migratePermissionCatalogV2ClosureFix } from './permissionCatalogV2ClosureFix';
+import { backfillMissingFlags } from './backfillMissingFlags';
 import { normalizeRoleName } from '../src/utils/roleIdentity';
 
 // Load backend/.env if present, else fall back to the monorepo-root .env (same
 // resolution as src/config/env.ts) so setup commands work from the backend workspace.
 dotenv.config();
 dotenv.config({ path: path.resolve(process.cwd(), '../.env') });
-import { DEFAULT_SYSTEM_CONFIG, PERMISSION_CATALOG, deriveLegacyFlags } from '@izlearn/shared';
+import { DEFAULT_SYSTEM_CONFIG, FACTORY_ROLE_DEFINITIONS, deriveLegacyFlags, factoryMatrix } from '@izlearn/shared';
 
 const prisma = new PrismaClient();
 
@@ -39,128 +42,22 @@ function bootstrapPassword(): string {
 
 type Flags = Record<string, boolean>;
 
-/** Build one module's flags from its granted action keys + derived legacy flags. */
-function moduleFlags(actionKeys: string[], granted: string[]): Flags {
-  const f: Flags = {};
-  for (const a of actionKeys) f[a] = granted.includes(a);
-  return { ...f, ...deriveLegacyFlags(f) };
-}
-
 /**
- * Build a full permission matrix from a per-module grant map over the permission
- * catalog. A module mapped to 'all' grants every action; an omitted module grants
- * nothing. Only real (catalog) actions are ever stored.
+ * The 4 baseline roles. Their factory matrices live in @izlearn/shared (roleDefaults.ts),
+ * the ONE copy shared with the permission catalog v2 migration and "Restore Default", so
+ * the seed and Restore Default can never disagree (docs/PERMISSIONS_V2.md).
+ *
+ * The previous inline matrices (Supervisor/Trainer/Trainee over the v1 catalog) were
+ * replaced in catalog v2; see git history for them.
  */
-function buildMatrix(grants: Record<string, string[] | 'all'>): Record<string, Flags> {
-  const out: Record<string, Flags> = {};
-  for (const def of PERMISSION_CATALOG) {
-    const keys = def.actions.map((a) => a.key);
-    const g = grants[def.module];
-    out[def.module] = moduleFlags(keys, g === 'all' ? keys : g ?? []);
-  }
-  return out;
-}
-
-/** SUPER_ADMIN — every catalog action on every module. */
-function allFull(): Record<string, Flags> {
-  const grants: Record<string, 'all'> = {};
-  for (const def of PERMISSION_CATALOG) grants[def.module] = 'all';
-  return buildMatrix(grants);
-}
-
-/**
- * D6 — the 4-role model, expressed over the per-module permission catalog (only
- * real actions per module). Super Admin (everything), Supervisor (user/team mgmt,
- * JD/TNI assignment & approval, reports), Trainer (course/question/material
- * authoring), Trainee (takes training, acknowledges JD, owns CV).
- */
-const ROLE_DEFINITIONS: { roleName: string; description: string; isSystem?: boolean; permissions: Record<string, Flags> }[] = [
-  {
-    // Role names are user-visible (Topbar, Users list, Profile), so they are Title Case.
-    // Nothing in the code matches on them — see isSystem below and the permission catalog.
-    roleName: 'Super Admin',
-    description: 'Full, unrestricted access to every module.',
-    // The built-in administrator role: renameable, but never deletable, and the anchor the
-    // privilege-escalation guards key on. Guarantees production always has a top-tier role
-    // even if every other role is rebuilt from scratch.
-    isSystem: true,
-    permissions: allFull(),
-  },
-  {
-    roleName: 'Supervisor',
-    description: 'User & team management, JD/TNI assignment & approval, training oversight and reports.',
-    permissions: buildMatrix({
-      dashboard: ['view'],
-      // S4: the Supervisor is VIEW-ONLY in the Users module (sees all users + dept filter,
-      // but no create/edit/deactivate there). Team members are managed from My Team via the
-      // team:* permissions instead.
-      userManagement: ['view', 'print', 'export'],
-      userRequests: ['view', 'approve'],
-      // NOT 'all': team:view_all is the org-wide override (see the permission catalog) and
-      // must stay OFF for a supervisor, who is scoped to their own direct reports.
-      team: ['view', 'create', 'edit', 'deactivate', 'approve', 'mark_not_required', 'print', 'export'],
-      roleManagement: ['view'],
-      masterSetup: ['view'],
-      courseManagement: ['view'],
-      materialManagement: ['view'],
-      topicVersionHistory: ['view'],
-      trainingAssignment: ['view', 'assign', 'approve', 'print', 'export'],
-      scheduling: ['view', 'create', 'edit', 'assign'],
-      attendance: ['view', 'create', 'edit'],
-      tni: ['view', 'create', 'edit', 'assign', 'approve', 'print', 'export'],
-      jobDescription: ['view', 'assign', 'print', 'export'],
-      cv: ['view'],
-      assessments: ['view', 'view_others'],
-      certificates: ['view', 'view_others', 'print', 'export'],
-      reports: ['view', 'print', 'export'],
-      auditTrail: ['view', 'print', 'export'],
-      feedback: ['view'],
-      announcements: ['view', 'create'],
-    }),
-  },
-  {
-    roleName: 'Trainer',
-    description: 'Creates courses, question banks and materials; handles TNI/course authoring.',
-    permissions: buildMatrix({
-      dashboard: ['view'],
-      courseManagement: ['view', 'create', 'edit', 'revise', 'archive', 'approve', 'assign', 'print', 'export'],
-      materialManagement: ['view', 'create', 'edit', 'archive'],
-      topicVersionHistory: ['view', 'export'],
-      questionBank: 'all',
-      bundleManagement: ['view'],
-      trainingAssignment: ['view', 'assign'],
-      scheduling: ['view', 'create', 'edit'],
-      attendance: ['view', 'create', 'edit'],
-      tni: ['view', 'create', 'edit'],
-      assessments: ['view', 'create', 'edit', 'archive', 'approve'],
-      certificates: ['view'],
-      jobDescription: ['view'],
-      cv: ['view', 'edit'],
-      feedback: ['view', 'create'],
-      announcements: ['view'],
-      reports: ['view', 'print', 'export'],
-    }),
-  },
-  {
-    roleName: 'Trainee',
-    description: 'Takes assigned training & assessments, acknowledges JD, owns CV.',
-    permissions: buildMatrix({
-      dashboard: ['view'],
-      courseManagement: ['view'],
-      topicVersionHistory: ['view'],
-      materialManagement: ['view'],
-      assessments: ['view', 'take'],
-      certificates: ['view', 'print'],
-      jobDescription: [],
-      cv: ['view', 'edit'],
-      tni: ['view'],
-      // Trainees only SUBMIT feedback (the open /feedback/submit route); they must not be
-      // able to create/manage feedback FORMS. (Was ['view','create'] which derived write.)
-      feedback: ['view'],
-      announcements: ['view'],
-    }),
-  },
-];
+const ROLE_DEFINITIONS: { factoryKey: string; roleName: string; description: string; isSystem?: boolean; permissions: Record<string, Flags> }[] =
+  FACTORY_ROLE_DEFINITIONS.map((d) => ({
+    factoryKey: d.factoryKey,
+    roleName: d.roleName,
+    description: d.description,
+    isSystem: d.isSystem,
+    permissions: factoryMatrix(d.factoryKey)!,
+  }));
 
 /**
  * D-JD1 — the 15 Functional Roles. "Functional Role" is the employee's job function
@@ -256,6 +153,7 @@ async function bootstrapRolesAndConfig(): Promise<string> {
           roleName: def.roleName,
           description: def.description,
           isSystem: def.isSystem ?? false,
+          factoryKey: def.factoryKey,
           permissions: def.permissions as Prisma.InputJsonValue,
           createdBy: SYSTEM,
         },
@@ -278,7 +176,67 @@ async function bootstrapRolesAndConfig(): Promise<string> {
 /** Versioned release update; never runs as part of backend startup or bootstrap. */
 export async function runReleaseMigrations(): Promise<void> {
   await clearBootstrapEmployeeId(prisma);
+  await backfillMissingFlags(prisma);
   await migrateJdWorkflowPermissions(prisma);
+  const tniArchiveMarker = 'migration.tni_archive_permission_v1';
+  if (!await prisma.systemConfig.findUnique({ where: { key: tniArchiveMarker } })) {
+    const roles = await prisma.role.findMany({ where: { isDeleted: false } });
+    for (const role of roles) {
+      const p = (role.permissions ?? {}) as Record<string, Record<string, boolean>>;
+      const name = normalizeRoleName(role.roleName);
+      if (!role.isSystem && name !== normalizeRoleName('Supervisor') && name !== normalizeRoleName('Trainer')) continue;
+      p.tni = p.tni ?? {};
+      if (p.tni.archive === true) continue;
+      p.tni.archive = true;
+      Object.assign(p.tni, deriveLegacyFlags(p.tni));
+      await prisma.role.update({ where: { id: role.id }, data: { permissions: p as Prisma.InputJsonValue } });
+    }
+    await prisma.systemConfig.create({ data: {
+      key: tniArchiveMarker, value: 'done',
+      description: 'Preserve TNI archive access for existing manager roles', updatedBy: SYSTEM,
+    } });
+  }
+  const takePermissionMarker = 'migration.assessment_take_neutral_v1';
+  if (!await prisma.systemConfig.findUnique({ where: { key: takePermissionMarker } })) {
+    const roles = await prisma.role.findMany({ where: { isDeleted: false } });
+    for (const role of roles) {
+      const p = (role.permissions ?? {}) as Record<string, Record<string, boolean>>;
+      const a = p.assessments;
+      if (!a?.take || !['create', 'edit', 'archive'].every((key) => key in a)) continue;
+      const derived = deriveLegacyFlags(a);
+      if (a.write === derived.write) continue;
+      a.write = derived.write;
+      await prisma.role.update({ where: { id: role.id }, data: { permissions: p as Prisma.InputJsonValue } });
+    }
+    await prisma.systemConfig.create({ data: {
+      key: takePermissionMarker, value: 'done',
+      description: 'Taking an assessment no longer grants assessment authoring rights', updatedBy: SYSTEM,
+    } });
+  }
+  // Existing deployments already have the earlier release marker. Apply these
+  // new baseline scope grants once; later permission edits remain untouched.
+  const schedulingScopeMarker = 'migration.scheduling_visibility_scope_v1';
+  if (!await prisma.systemConfig.findUnique({ where: { key: schedulingScopeMarker } })) {
+    const roles = await prisma.role.findMany({ where: { isDeleted: false } });
+    for (const role of roles) {
+      const p = (role.permissions ?? {}) as Record<string, Record<string, boolean>>;
+      const name = normalizeRoleName(role.roleName);
+      const action = role.isSystem ? 'view_all' : name === normalizeRoleName('Supervisor')
+        ? 'view_team' : name === normalizeRoleName('Trainee') ? 'view'
+        : (p.scheduling?.view || p.scheduling?.read) ? 'view_all' : null;
+      if (!action) continue;
+      p.scheduling = p.scheduling ?? {};
+      // A saved false is an administrator's decision, not a missing baseline grant.
+      if (action in p.scheduling) continue;
+      p.scheduling[action] = true;
+      Object.assign(p.scheduling, deriveLegacyFlags(p.scheduling));
+      await prisma.role.update({ where: { id: role.id }, data: { permissions: p as Prisma.InputJsonValue } });
+    }
+    await prisma.systemConfig.create({ data: {
+      key: schedulingScopeMarker, value: 'done',
+      description: 'Baseline own, team and all scheduling visibility permissions', updatedBy: SYSTEM,
+    } });
+  }
   // Independent marker: existing deployments already have the bootstrap-split marker.
   const exceptionPermissionMarker = 'migration.team_not_required_permission_v1';
   if (!await prisma.systemConfig.findUnique({ where: { key: exceptionPermissionMarker } })) {
@@ -296,7 +254,15 @@ export async function runReleaseMigrations(): Promise<void> {
     });
   }
   const markerKey = 'migration.release_2026_10_bootstrap_split_v1';
-  if (await prisma.systemConfig.findUnique({ where: { key: markerKey } })) return;
+  // Permission catalog v2 runs LAST, after every older back-fill: on an already-upgraded
+  // deployment the early return below skips those, so it runs here; on a deployment that
+  // still needs them it runs at the end of this function instead. Marker-guarded, so the
+  // second call is a no-op.
+  if (await prisma.systemConfig.findUnique({ where: { key: markerKey } })) {
+    await migratePermissionCatalogV2(prisma);
+    await migratePermissionCatalogV2ClosureFix(prisma);
+    return;
+  }
   const liveRoles = await prisma.role.findMany({ where: { isDeleted: false } });
   const names = new Set<string>();
   for (const role of liveRoles) {
@@ -493,6 +459,8 @@ export async function runReleaseMigrations(): Promise<void> {
   await prisma.systemConfig.create({
     data: { key: markerKey, value: 'done', description: 'Versioned permission updates after bootstrap split', updatedBy: SYSTEM },
   });
+  await migratePermissionCatalogV2(prisma);
+  await migratePermissionCatalogV2ClosureFix(prisma);
 }
 
 async function bootstrapMastersAndAdmin(systemRoleId: string): Promise<void> {

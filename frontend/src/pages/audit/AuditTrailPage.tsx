@@ -226,25 +226,16 @@ export default function AuditTrailPage() {
   const [page, setPage] = useState(1);
 
   // Resolve user IDs in change details to names (e.g. "Approved By: … → System Administrator").
-  const usersForNames = useQuery({ queryKey: ['users', 'audit-names'], queryFn: () => svc.users.list({ pageSize: 1000, includeInactive: true }) });
-  const userNameById = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const u of (usersForNames.data?.data ?? []) as { id: string; fullName: string }[]) m.set(u.id, u.fullName);
-    return m;
-  }, [usersForNames.data]);
+  // Every name an audit row can mention comes from Audit Trail's own lookup (guarded by
+  // View Audit Trail), retired and deleted records included — an auditor needs no access
+  // to Users, Courses, Roles or Master Setup to read the trail.
+  const namesQ = useQuery({ queryKey: ['audit', 'names'], queryFn: () => svc.lookups.auditNames() });
+  const names = namesQ.data;
+  const byId = (xs: Array<{ id: string; name: string }> | undefined) => new Map((xs ?? []).map((x) => [x.id, x.name]));
+  const userNameById = useMemo(() => new Map((names?.people ?? []).map((u) => [u.id, u.fullName])), [names]);
   // Resolve department / location IDs in change details to their names (CR: item 5).
-  const deptsForNames = useQuery({ queryKey: ['departments', 'audit-names'], queryFn: () => svc.departments.list({ pageSize: 500 }) });
-  const locsForNames = useQuery({ queryKey: ['locations', 'audit-names'], queryFn: () => svc.locations.list({ pageSize: 500 }) });
-  const deptNameById = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const d of (deptsForNames.data?.data ?? []) as { id: string; name: string }[]) m.set(d.id, d.name);
-    return m;
-  }, [deptsForNames.data]);
-  const locNameById = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const l of (locsForNames.data?.data ?? []) as { id: string; name: string }[]) m.set(l.id, l.name);
-    return m;
-  }, [locsForNames.data]);
+  const deptNameById = useMemo(() => byId(names?.departments), [names]);
+  const locNameById = useMemo(() => byId(names?.locations), [names]);
   const resolvers: NameResolvers = useMemo(
     () => ({ user: (id) => userNameById.get(id), dept: (id) => deptNameById.get(id), loc: (id) => locNameById.get(id) }),
     [userNameById, deptNameById, locNameById],
@@ -252,24 +243,21 @@ export default function AuditTrailPage() {
   // Options for the User filter dropdown (searchable), mirroring the Reports page.
   const userOpts = useMemo(
     () =>
-      ((usersForNames.data?.data ?? []) as { id: string; windowsUsername: string }[]).map((u) => ({
+      (names?.people ?? []).map((u) => ({
         value: u.id,
         label: u.windowsUsername,
       })),
-    [usersForNames.data],
+    [names],
   );
 
   // CR-AU1: resolve the audited record's id → a readable name per entity type.
-  const topicsForNames = useQuery({ queryKey: ['topics', 'audit-names'], queryFn: () => svc.topics.list({ pageSize: 1000 }) });
-  const rolesForNames = useQuery({ queryKey: ['roles', 'audit-names'], queryFn: () => svc.roles.list({ pageSize: 200, includeInactive: true }) });
-  const frForNames = useQuery({ queryKey: ['designations', 'audit-names'], queryFn: () => svc.master.listDesignations({ pageSize: 200 }) });
   const recordName = useMemo(() => {
     const topic = new Map<string, string>();
-    for (const t of (topicsForNames.data?.data ?? []) as { id: string; title?: string; topicNumber?: string | null; topicCode?: string }[]) topic.set(t.id, t.topicNumber || t.title || t.topicCode || t.id);
+    for (const t of names?.courses ?? []) topic.set(t.id, t.code || t.title || t.id);
     const role = new Map<string, string>();
-    for (const r of (rolesForNames.data?.data ?? []) as { id: string; roleName?: string }[]) role.set(r.id, r.roleName ?? r.id);
+    for (const r of names?.roles ?? []) role.set(r.id, r.name || r.id);
     const fr = new Map<string, string>();
-    for (const d of (frForNames.data?.data ?? []) as { id: string; displayName?: string }[]) fr.set(d.id, d.displayName ?? d.id);
+    for (const d of names?.designations ?? []) fr.set(d.id, d.name || d.id);
     return (entityType: string, entityId: string | null): string | null => {
       if (!entityId) return null;
       switch (entityType) {
@@ -286,7 +274,7 @@ export default function AuditTrailPage() {
           return null;
       }
     };
-  }, [topicsForNames.data, rolesForNames.data, frForNames.data, userNameById]);
+  }, [names, userNameById]);
   // Item 7: live export progress percentage.
   const [exportPct, setExportPct] = useState<number | null>(null);
 

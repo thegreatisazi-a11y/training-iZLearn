@@ -1,6 +1,10 @@
 import { Request, Response } from 'express';
-import { asyncHandler, sendSuccess, sendCreated, AppError } from '../utils/response';
+import { asyncHandler, sendSuccess, sendCreated, sendPaginated, AppError } from '../utils/response';
 import * as svc from '../services/assessment.service';
+import * as assignmentSvc from '../services/assignment.service';
+import { paginationQuery } from '@izlearn/shared';
+import { prisma } from '../config/prisma';
+import { teamScope } from '../utils/dataScope';
 // import * as ackSvc from '../services/topicAcknowledgement.service';
 
 export const start = asyncHandler(async (req: Request, res: Response) =>
@@ -33,6 +37,19 @@ export const acknowledgeRead = asyncHandler(async (req: Request, res: Response) 
 export const listMine = asyncHandler(async (req, res) =>
   sendSuccess(res, await svc.listAttempts({ userId: req.user!.id, topicId: req.query.topicId as string | undefined })),
 );
+
+/** Review / Unblock is an explicit permission, independent of taking assessments. */
+// Only assignments the requester can actually unblock: within their Assessments scope
+// (direct reports, or everyone with View All Attempts) and never their own — the unblock
+// service refuses both, so listing them only produced an Unblock that "did nothing".
+export const listBlocked = asyncHandler(async (req, res) => {
+  const scope = await teamScope(req.user!, 'assessments', 'view_others');
+  const visible = scope.all
+    ? (await prisma.user.findMany({ where: { id: { not: req.user!.id } }, select: { id: true } })).map((u) => u.id)
+    : scope.userIds.filter((id) => id !== req.user!.id);
+  const result = await assignmentSvc.listAssignments({ ...paginationQuery.parse(req.query), status: 'BLOCKED' }, visible);
+  sendPaginated(res, result.data, { page: result.page, pageSize: result.pageSize, total: result.total });
+});
 
 export const list = asyncHandler(async (req, res) => {
   // ASMT-2: this endpoint must not expose arbitrary users' attempts. Resolve the

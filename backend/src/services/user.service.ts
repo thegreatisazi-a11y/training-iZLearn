@@ -18,7 +18,9 @@ import { generateTemporaryPassword, normalizePersonName } from '../utils/account
 import { parseExcel } from '../utils/excelExporter';
 import { canGrantRolePermissions } from '../utils/roleGrant';
 import { assertCanDecideUserRequest } from './userRequestEligibility.service';
-import { isOrgWideUserManager, hasOrgWideScope, holdsSystemRole } from '../utils/accessScope';
+import { hasOrgWideScope, holdsSystemRole } from '../utils/accessScope';
+import { assertInUsersScope, inScope, teamScope } from '../utils/dataScope';
+import { hasPermission } from '../utils/permissions';
 import { normalizeRoleName } from '../utils/roleIdentity';
 import { createUserSchema } from '@izlearn/shared';
 import type {
@@ -419,11 +421,11 @@ async function userSearchOr(search?: string): Promise<Prisma.UserWhereInput[] | 
   return or;
 }
 
-export async function listUsers(q: PaginationQuery, scope: UserListScope = {}) {
+export async function listUsers(q: PaginationQuery & { isActive?: boolean }, scope: UserListScope = {}) {
   const searchOr = await userSearchOr(q.search);
   const where: Prisma.UserWhereInput = {
     isDeleted: false,
-    ...(q.includeInactive ? {} : { isActive: true }),
+    ...(q.isActive !== undefined ? { isActive: q.isActive } : q.includeInactive ? {} : { isActive: true }),
     // Department-scoped (self excluded) unless the caller has org-wide access.
     ...userScopeWhere(scope),
     ...(searchOr ? { OR: searchOr } : {}),
@@ -674,15 +676,24 @@ export async function deactivateUser(id: string, req: Request) {
 export async function resetPassword(id: string, req: Request) {
   const user = await prisma.user.findFirst({ where: { id, isDeleted: false } });
   if (!user) throw AppError.notFound('User not found');
-  // SECURITY (AUTH-2): admin reset requires the EXPLICIT `reset_password` permission —
-  // NOT the derived legacy `write` flag, which any edit/assign-capable role carries and
-  // would let a non-approver reset arbitrary (incl. SUPER_ADMIN) accounts. A supervisor
-  // may still reset ONLY their own DIRECT reports.
-  const um = (req.user!.permissions as unknown as Record<string, Record<string, boolean>>)['userManagement'] ?? {};
-  const isAdminReset = um.reset_password === true;
-  const isDirectSupervisor = user.supervisorId === req.user!.id;
-  if (!isAdminReset && !isDirectSupervisor) {
-    throw AppError.forbidden('You can only reset the password of your direct team members.');
+  // Two toggles, each with its own scope (docs/PERMISSIONS_V2.md):
+  //   - Users → Reset Password (userManagement:reset_password): anyone in the requester's
+  //     Users scope (own department, or everyone with View All Users);
+  //   - My Team → Reset Team Password (team:reset_password): anyone in the My Team scope
+  //     (direct reports, or everyone with My Team org-wide).
+  // Nothing else grants it. Before catalog v2 a direct supervisor could reset with NO
+  // permission at all, so switching the toggle off had no effect for them.
+  if (id === req.user!.id) throw AppError.badRequest('Use Change Password to change your own password.');
+  const perms = req.user!.permissions as PermissionMatrix;
+  let allowed = false;
+  if (hasPermission(perms, 'userManagement', 'reset_password')) {
+    allowed = await assertInUsersScope(req.user!, id).then(() => true, () => false);
+  }
+  if (!allowed && hasPermission(perms, 'team', 'reset_password')) {
+    allowed = inScope(await teamScope(req.user!, 'team', 'view'), id);
+  }
+  if (!allowed) {
+    throw AppError.forbidden("You do not have permission to reset this user's password.");
   }
   // Privilege-escalation guard: only a holder of the protected system role may reset the
   // password of another system-role holder.
@@ -697,7 +708,7 @@ export async function resetPassword(id: string, req: Request) {
   if (await holdsSystemRole(id)) {
     if (!req.user!.activeRoleIsSystem) {
       throw AppError.forbidden(
-        "Switch to the built-in administrator role before resetting another administrator's password.",
+        'Switch to the built-in administrator role before resetting another administrator’s password.',
       );
     }
   }

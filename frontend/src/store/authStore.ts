@@ -1,7 +1,6 @@
 import { create } from 'zustand';
 import { AxiosError } from 'axios';
-import type { PermissionMatrix, PermissionAction, PermissionVerb } from '@izlearn/shared';
-import { LEGACY_FALLBACK } from '@izlearn/shared';
+import type { PermissionMatrix } from '@izlearn/shared';
 import { api, tokenStore, setRequestRoleContext } from '../lib/axios';
 import { queryClient } from '../lib/queryClient';
 
@@ -43,7 +42,7 @@ interface AuthState {
   logout: () => Promise<void>;
   loadMe: () => Promise<void>;
   setUser: (u: AuthUser | null) => void;
-  hasPermission: (module: string, action: PermissionAction) => boolean;
+  hasPermission: (module: string, action: string) => boolean;
 }
 
 export const useAuthStore = create<AuthState>((set, get) => ({
@@ -126,15 +125,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   hasPermission(module, action) {
+    // Permission catalog v2: the EXACT toggle, nothing else — the same rule the API applies
+    // (backend utils/permissions.ts). No fallback to the derived legacy read/write flags,
+    // which used to show a button whose toggle was off.
     const perms = get().user?.permissions as Record<string, Record<string, boolean>> | undefined;
-    const m = perms?.[module];
-    if (!m) return false;
-    if (m[action] === true) return true;
-    // S6: respect an EXPLICIT false (admin turned it off) — don't fall back to the derived
-    // read/write. Fall back to the legacy equivalent ONLY when the verb is entirely absent
-    // (a legacy role saved under the old 5-flag model).
-    if (m[action] === false) return false;
-    const fallback = LEGACY_FALLBACK[action as PermissionVerb];
-    return fallback ? m[fallback] === true : false;
+    return perms?.[module]?.[action] === true;
   },
 }));

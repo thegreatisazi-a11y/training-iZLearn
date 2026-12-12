@@ -1,16 +1,21 @@
 import { Request, Response } from 'express';
 import { asyncHandler, sendSuccess, sendCreated, AppError } from '../utils/response';
-import { hasPermission } from '../utils/permissions';
 import { contentTypeForExt, getExtension } from '../utils/fileUtils';
 import { streamDownload } from '../utils/fileDownload';
 import { recordEvent } from '../services/auditTrail.service';
 import * as svc from '../services/personalDocument.service';
 
+/**
+ * Personal documents are OWNER-ONLY (docs/PERMISSIONS_V2.md → "Not in Roles & Access
+ * Control"). The only screen that shows them is the user's own Profile. Before catalog v2
+ * any role holding any Users toggle (which derived read/write) could list, download,
+ * upload to or delete anyone's documents through these routes.
+ */
 function canRead(req: Request, userId: string) {
-  return req.user!.id === userId || hasPermission(req.user!.permissions, 'userManagement', 'read');
+  return req.user!.id === userId;
 }
 function canWrite(req: Request, userId: string) {
-  return req.user!.id === userId || hasPermission(req.user!.permissions, 'userManagement', 'write');
+  return req.user!.id === userId;
 }
 
 export const listMine = asyncHandler(async (req, res) => sendSuccess(res, await svc.listByUser(req.user!.id)));

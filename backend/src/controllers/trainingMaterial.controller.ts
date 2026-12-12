@@ -1,7 +1,7 @@
 import { Request, Response } from 'express';
 import { asyncHandler, sendSuccess, sendCreated, sendPaginated, AppError } from '../utils/response';
 import { paginationQuery, updateMaterialSchema } from '@izlearn/shared';
-import { hasPermission } from '../utils/permissions';
+import { hasAnyPermission, hasPermission } from '../utils/permissions';
 import { contentTypeForExt } from '../utils/fileUtils';
 import { streamDownload } from '../utils/fileDownload';
 import { prisma } from '../config/prisma';
@@ -10,14 +10,14 @@ import * as svc from '../services/trainingMaterial.service';
 import * as viewSvc from '../services/materialView.service';
 
 /**
- * A "material manager" (can see every version) is anyone with write rights on
- * either the material library or course management. Everyone else is treated as
- * a trainee and only sees the current, non-obsolete version (UR-16).
+ * A "material manager" (can see every version) is anyone who can change material in the
+ * library or author courses (exact toggles — no legacy `write` inference). Everyone else is
+ * treated as a trainee and only sees the current, non-obsolete version (UR-16).
  */
 function canManageMaterials(req: Request): boolean {
   return (
-    hasPermission(req.user?.permissions, 'materialManagement', 'write') ||
-    hasPermission(req.user?.permissions, 'courseManagement', 'write')
+    hasAnyPermission(req.user?.permissions, 'materialManagement', ['create', 'edit', 'archive']) ||
+    hasAnyPermission(req.user?.permissions, 'courseManagement', ['create', 'edit', 'clone', 'approve', 'archive'])
   );
 }
 

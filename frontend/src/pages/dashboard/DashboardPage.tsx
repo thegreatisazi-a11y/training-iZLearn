@@ -188,7 +188,7 @@ export default function DashboardPage() {
   // its presence — keeps the UI in lockstep with the server permission.
   const showTeam = !!team;
   const showOrg = !!org;
-  const showCourseMgmt = showOrg && can('courseManagement', 'read');
+  const showCourseMgmt = showOrg && can('courseManagement', 'view');
 
   const section = (title: string, grid: ReactNode) => (
     <>
@@ -293,7 +293,7 @@ export default function DashboardPage() {
           <Stat icon={ClipboardList} label="Pending TNI" value={org?.pendingTNI ?? 0} tone="bg-amber-100 text-amber-700" to="/tni" />
           <Stat icon={FileText} label="JD Approvals" value={org?.pendingJDApprovals ?? 0} tone="bg-amber-100 text-amber-700" to="/job-descriptions" />
           <Stat icon={Ban} label="Blocked Assessments" value={org?.blockedAssessments ?? 0} tone="bg-red-100 text-red-700" to="/reports" />
-          {can('auditTrail', 'read') && (
+          {can('auditTrail', 'view') && (
             <Stat icon={ScrollText} label="Audit Trail" value="View" tone="bg-slate-100 text-slate-700" to="/audit-trail" />
           )}
         </>,

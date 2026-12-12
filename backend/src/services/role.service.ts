@@ -6,7 +6,9 @@ import { prisma } from '../config/prisma';
 import { AppError } from '../utils/response';
 import { auditContext } from '../utils/auditContext';
 import { signFromRequest } from './eSignature.service';
-import { deriveLegacyFlags } from '@izlearn/shared';
+import { PARKED_PERMISSION_MODULES, canonicalRoleMatrix, factoryMatrix, permissionLabel, unmetDependencies } from '@izlearn/shared';
+import { hasPermission } from '../utils/permissions';
+import { holdsSystemRole } from '../utils/accessScope';
 import type { CreateRoleInput, UpdateRoleInput, PaginationQuery, PermissionMatrix } from '@izlearn/shared';
 import { normalizeRoleName } from '../utils/roleIdentity';
 
@@ -22,17 +24,74 @@ async function assertUniqueRoleName(name: string, exceptId?: string): Promise<vo
 }
 
 /**
- * Persist both the 10 granular verbs AND the derived legacy flags (read/write/
- * approve/print/export) for every module, so existing route guards that check the
- * legacy keys keep working while the UI manages the granular verbs.
+ * Store the matrix canonically over the catalog: every catalog action explicit, the
+ * derived legacy flags alongside (no route reads them since catalog v2; they are kept so
+ * an older build reading this data still sees a coherent matrix), unknown keys dropped.
  */
-function normalizePermissions(permissions: PermissionMatrix): Prisma.InputJsonValue {
-  const out: Record<string, Record<string, boolean>> = {};
-  for (const [mod, flags] of Object.entries(permissions ?? {})) {
-    const f = (flags ?? {}) as Record<string, boolean>;
-    out[mod] = { ...f, ...deriveLegacyFlags(f) };
+function normalizePermissions(permissions: PermissionMatrix | null | undefined): Prisma.InputJsonValue {
+  return canonicalRoleMatrix(permissions as Record<string, Record<string, boolean>>) as Prisma.InputJsonValue;
+}
+
+const LEGACY_FLAG_KEYS = new Set(['read', 'write', 'approve', 'print', 'export']);
+const CATALOG_KEYS = new Map(PERMISSION_CATALOG.map((m) => [m.module, new Set(m.actions.map((a) => a.key))]));
+
+/**
+ * Guard every permission matrix written through Roles & Access Control.
+ *
+ *  1. Unknown keys are refused — a typo'd or retired key would otherwise be silently
+ *     dropped, and the admin would believe they had granted something.
+ *  2. Dependencies (catalog `requires`) must be met — e.g. "Assign JD" without "View Team
+ *     JDs" would be a toggle that can never be used.
+ *  3. No escalation: an editor may newly GRANT only toggles they hold themselves. Toggles
+ *     the role already had are untouched, so an editor can still adjust a role that holds
+ *     more than they do, but cannot use it to gain anything.
+ */
+function assertMatrixAcceptable(
+  submitted: PermissionMatrix,
+  previous: PermissionMatrix | null,
+  actorPermissions: PermissionMatrix | undefined,
+): void {
+  const unknown: string[] = [];
+  for (const [mod, flags] of Object.entries(submitted ?? {})) {
+    if (PARKED_PERMISSION_MODULES.includes(mod)) continue; // kept verbatim, not edited here
+    const known = CATALOG_KEYS.get(mod);
+    for (const [action, on] of Object.entries((flags ?? {}) as Record<string, boolean>)) {
+      if (on !== true || LEGACY_FLAG_KEYS.has(action)) continue;
+      if (!known || !known.has(action)) unknown.push(`${mod}:${action}`);
+    }
   }
-  return out as Prisma.InputJsonValue;
+  if (unknown.length) {
+    throw AppError.badRequest(`Unknown permission${unknown.length > 1 ? 's' : ''}: ${unknown.join(', ')}.`);
+  }
+
+  const next = canonicalRoleMatrix(submitted as Record<string, Record<string, boolean>>);
+  const unmet = unmetDependencies(next);
+  if (unmet.length) {
+    const lines = unmet.map((u) => `${permissionLabel(u.action)} requires ${u.missing.map(permissionLabel).join(', ')}`);
+    throw AppError.badRequest(`Some permissions are missing what they depend on: ${lines.join('; ')}.`);
+  }
+
+  const prev = previous ? canonicalRoleMatrix(previous as Record<string, Record<string, boolean>>) : null;
+  const escalations: string[] = [];
+  for (const def of PERMISSION_CATALOG) {
+    for (const a of def.actions) {
+      if (next[def.module][a.key] !== true) continue;
+      if (prev && prev[def.module][a.key] === true) continue;
+      if (!hasPermission(actorPermissions, def.module, a.key)) escalations.push(`${def.module}:${a.key}`);
+    }
+  }
+  if (escalations.length) {
+    throw AppError.forbidden(
+      `You can only grant permissions you hold yourself. Not held: ${escalations.map(permissionLabel).join(', ')}.`,
+    );
+  }
+}
+
+/** The built-in administrator role can be changed only by someone currently holding it. */
+async function assertMayEditSystemRole(role: { isSystem: boolean }, req: Request): Promise<void> {
+  if (role.isSystem && !(await holdsSystemRole(req.user!.id))) {
+    throw AppError.forbidden('Only a holder of the built-in administrator role can change that role.');
+  }
 }
 
 /** Order-independent JSON comparison so a reordered-but-identical matrix is a no-op. */
@@ -136,6 +195,7 @@ export async function getRole(id: string) {
 
 export async function createRole(input: CreateRoleInput, req: Request) {
   await assertUniqueRoleName(input.roleName);
+  assertMatrixAcceptable(input.permissions, null, req.user!.permissions);
   // CR-6: creating a role is a controlled action — two-component e-signature.
   await signFromRequest(req, 'Role', 'new', 'Approved');
   return prisma.role.create({
@@ -156,14 +216,31 @@ export async function updateRole(id: string, input: UpdateRoleInput, req: Reques
   if (input.roleName !== undefined) await assertUniqueRoleName(input.roleName, id);
 
   // No-op rule: if nothing actually changes, do NOT sign, write, or audit.
+  // The editor shows catalog modules only, so a parked module's stored flags are carried
+  // over from the existing role rather than wiped by the save.
+  if (input.permissions !== undefined) {
+    const stored = (existing.permissions ?? {}) as Record<string, Record<string, boolean>>;
+    const withParked = { ...input.permissions } as Record<string, Record<string, boolean>>;
+    for (const mod of PARKED_PERMISSION_MODULES) if (!withParked[mod] && stored[mod]) withParked[mod] = stored[mod];
+    input = { ...input, permissions: withParked as PermissionMatrix };
+  }
   const normalizedNew = input.permissions !== undefined ? normalizePermissions(input.permissions) : undefined;
-  const permsChanged = normalizedNew !== undefined && stableStringify(normalizedNew) !== stableStringify(existing.permissions);
+  // Compare canonical to canonical, so a stored matrix still in an older shape is not
+  // mistaken for a change.
+  const permsChanged =
+    normalizedNew !== undefined &&
+    stableStringify(normalizedNew) !== stableStringify(normalizePermissions(existing.permissions as PermissionMatrix));
   // E1: role name is now editable from the Edit dialog (controlled, e-signed).
   const nameChanged = input.roleName !== undefined && input.roleName.trim() !== existing.roleName;
   const descChanged = input.description !== undefined && (input.description ?? null) !== (existing.description ?? null);
   const activeChanged = input.isActive !== undefined && input.isActive !== existing.isActive;
   if (!permsChanged && !nameChanged && !descChanged && !activeChanged) {
     return existing;
+  }
+
+  await assertMayEditSystemRole(existing, req);
+  if (permsChanged) {
+    assertMatrixAcceptable(input.permissions!, existing.permissions as PermissionMatrix, req.user!.permissions);
   }
 
   // CR-6: role/permission edits require an electronic signature (username +
@@ -181,6 +258,55 @@ export async function updateRole(id: string, input: UpdateRoleInput, req: Reques
       ...(activeChanged ? { isActive: input.isActive } : {}),
     },
   });
+}
+
+/**
+ * "Save as Default" — record the role's CURRENT saved matrix as the default that Restore
+ * Default returns to. Unsaved edits in the dialog are not involved: the stored matrix is
+ * what is captured, so the default is always one that was itself e-signed when saved.
+ * E-signed; the before/after default lands in the audit trail.
+ */
+export async function saveRoleDefault(id: string, req: Request) {
+  const role = await getRole(id);
+  await assertMayEditSystemRole(role, req);
+  const current = normalizePermissions(role.permissions as PermissionMatrix);
+  await signFromRequest(req, 'Role', id, 'Approved');
+  return prisma.role.update({
+    where: { id },
+    data: { defaultPermissions: current, defaultSavedAt: new Date(), defaultSavedBy: req.user!.id },
+  });
+}
+
+/**
+ * The matrix Restore Default would apply: the role's saved default, else — for one of the
+ * four built-in roles — its factory matrix. Null when the role has neither.
+ */
+export function restorableDefault(role: { defaultPermissions: unknown; factoryKey: string | null }):
+  { source: 'saved' | 'factory'; matrix: PermissionMatrix } | null {
+  if (role.defaultPermissions) return { source: 'saved', matrix: role.defaultPermissions as PermissionMatrix };
+  const f = factoryMatrix(role.factoryKey);
+  return f ? { source: 'factory', matrix: f as PermissionMatrix } : null;
+}
+
+/**
+ * "Restore Default" — replace the role's permissions with its saved default (or factory
+ * default). Subject to the same guards as an edit: no escalation, dependencies met,
+ * built-in administrator role only by a holder. E-signed; audited as PERMISSION_CHANGE.
+ */
+export async function restoreRoleDefault(id: string, req: Request) {
+  const role = await getRole(id);
+  const def = restorableDefault(role);
+  if (!def) throw AppError.conflict('This role has no saved default and no factory default to restore.');
+  await assertMayEditSystemRole(role, req);
+  const next = normalizePermissions(def.matrix);
+  if (stableStringify(next) === stableStringify(normalizePermissions(role.permissions as PermissionMatrix))) {
+    return { ...role, restoredFrom: def.source, unchanged: true };
+  }
+  assertMatrixAcceptable(def.matrix, role.permissions as PermissionMatrix, req.user!.permissions);
+  await signFromRequest(req, 'Role', id, 'Approved');
+  auditContext.setActionOverride('PERMISSION_CHANGE');
+  const updated = await prisma.role.update({ where: { id }, data: { permissions: next } });
+  return { ...updated, restoredFrom: def.source, unchanged: false };
 }
 
 /** Soft-delete (deactivate) — the only kind of delete for roles. CR-6: e-signed. */

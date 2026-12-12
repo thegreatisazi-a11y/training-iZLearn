@@ -16,6 +16,7 @@
  */
 import { PERMISSION_CATALOG, PERMISSION_CATEGORIES, cvVersionLabel, JD_WORKFLOW_LABELS, type PermissionMatrix } from '@izlearn/shared';
 import type { AuthUser } from '../types';
+import { prisma } from '../config/prisma';
 import { AppError } from '../utils/response';
 import { printTable, escapeHtml } from '../utils/printDocument';
 import { formatDate, formatDateTime } from '../utils/dateUtils';
@@ -28,6 +29,7 @@ import * as tniSvc from './tni.service';
 import * as jdSvc from './jobDescription.service';
 import * as cvSvc from './cv.service';
 import * as assessmentSvc from './assessment.service';
+import { buildPermissionTable, TABLE_PERMISSIONS, type PermissionTableType } from './permissionTable.service';
 
 export interface BuildContext {
   /** The authenticated caller. Scoping is derived from this, never from the query string. */
@@ -48,6 +50,13 @@ export interface BuiltDocument {
 interface DocumentDef {
   /** Permission required to print, as [module, action]. */
   permission: [string, string];
+  /**
+   * True when the request is for the caller's OWN record (their CV, JD or assessment
+   * result). Your own records are always printable (docs/PERMISSIONS_V2.md), so the
+   * permission above then applies only to other people's. The builder still re-reads the
+   * record through the scoped service, so a false "own" claim cannot widen access.
+   */
+  isOwn?(ctx: BuildContext): Promise<boolean>;
   build(ctx: BuildContext): Promise<BuiltDocument>;
 }
 
@@ -101,10 +110,9 @@ export const PRINT_DOCUMENTS: Record<string, DocumentDef> = {
     async build({ requester, params }) {
       // Same department/location scoping the users list and its CSV export apply, so a
       // printed list can never contain a row the caller cannot see on screen.
+      // View All Users → everyone; View Users → the caller's own department.
       const orgWide = hasOrgWideScope(requester.permissions, 'userManagement');
-      const scope = orgWide
-        ? {}
-        : { departmentId: requester.departmentId ?? undefined, excludeUserId: requester.id };
+      const scope = orgWide ? {} : { departmentId: requester.departmentId || '__no_match__' };
       const includeInactive = params.status === 'all' || params.status === 'inactive';
       const rows = await userSvc.listUsersForExport(
         { ...ALL_ROWS, sortBy: 'fullName', search: params.search || undefined, includeInactive },
@@ -414,6 +422,12 @@ export const PRINT_DOCUMENTS: Record<string, DocumentDef> = {
   /* ----------------------------------------------------- job description */
   'job-description': {
     permission: ['jobDescription', 'print'],
+    async isOwn({ requester, params }) {
+      if (params.self === 'true') return true;
+      if (!params.id) return false;
+      const jd = await prisma.jobDescription.findFirst({ where: { id: params.id, isDeleted: false }, select: { userId: true } });
+      return jd?.userId === requester.id;
+    },
     async build({ requester, params }) {
       // `self` prints the caller's own live JD; otherwise the id is resolved through the
       // viewer-scoped read, so a JD the caller may not see cannot be printed.
@@ -467,6 +481,9 @@ export const PRINT_DOCUMENTS: Record<string, DocumentDef> = {
   /* ------------------------------------------------------------------- cv */
   cv: {
     permission: ['cv', 'print'],
+    async isOwn({ requester, params }) {
+      return !params.userId || params.userId === requester.id;
+    },
     async build({ requester, params }) {
       const targetUserId = params.userId || requester.id;
       // getUserCV enforces owner / supervisor / admin visibility.
@@ -498,6 +515,11 @@ export const PRINT_DOCUMENTS: Record<string, DocumentDef> = {
   /* ---------------------------------------------------- assessment result */
   'assessment-result': {
     permission: ['assessments', 'print'],
+    async isOwn({ requester, params }) {
+      if (!params.attemptId) return false;
+      const a = await prisma.assessmentAttempt.findFirst({ where: { id: params.attemptId }, select: { userId: true } });
+      return a?.userId === requester.id;
+    },
     async build({ requester, params }) {
       if (!params.attemptId) throw AppError.badRequest('An attempt id is required.');
       // Same scope resolution the on-screen review endpoint uses, so an attempt the caller
@@ -601,6 +623,28 @@ export const PRINT_DOCUMENTS: Record<string, DocumentDef> = {
     },
   },
 };
+
+for (const type of Object.keys(TABLE_PERMISSIONS) as PermissionTableType[]) {
+  for (const mode of ['print', 'export'] as const) {
+    if (mode === 'print' && (type === 'attendance' || type === 'version-history' || type === 'assessments')) continue;
+    PRINT_DOCUMENTS[mode === 'print' ? type : `${type}-export`] = {
+      permission: [TABLE_PERMISSIONS[type], mode],
+      async build({ requester, params }) {
+        const table = await buildPermissionTable(type, requester, params);
+        return {
+          title: table.title,
+          entityType: TABLE_PERMISSIONS[type],
+          entityId: params.scheduleId ?? params.topicId ?? type,
+          bodyHtml: heading(table.title) +
+            listSubtitle(table.rows.length, 'record', []) +
+            printTable(table.columns.map((column) => column.header),
+              table.rows.map((row) => table.columns.map((column) => String(row[column.key] ?? '—')))),
+          landscape: table.columns.length > 4,
+        };
+      },
+    };
+  }
+}
 
 // Downloading a single controlled document uses the same scoped renderer as Print.
 PRINT_DOCUMENTS['job-description-export'] = {

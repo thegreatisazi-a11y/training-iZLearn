@@ -3,32 +3,69 @@ import { readUploadBuffer } from '../middlewares/upload.middleware';
 import { parseTableFormat, sendTableExport } from '../utils/exportTable';
 import { getOrgInfo } from '../services/systemConfig.service';
 import { asyncHandler, sendSuccess, sendCreated, sendPaginated, AppError } from '../utils/response';
+import { prisma } from '../config/prisma';
 import { paginationQuery, userRequestDecisionSchema } from '@izlearn/shared';
 import { exportToCsv } from '../utils/csvExporter';
 import { exportToExcel } from '../utils/excelExporter';
 import { recordEvent } from '../services/auditTrail.service';
-import { isOrgWideUserManager, hasOrgWideScope } from '../utils/accessScope';
+import { hasOrgWideScope } from '../utils/accessScope';
+import { assertInUsersScope, usersScope } from '../utils/dataScope';
+import { hasPermission } from '../utils/permissions';
 import type { PermissionMatrix } from '@izlearn/shared';
 import * as svc from '../services/user.service';
 import { exportFilename } from '@izlearn/shared';
 
 /**
- * Users-list scope: full admins (userManagement:approve) see everyone org-wide; every
- * other user sees only their OWN department, excluding themselves.
+ * Users-list scope (docs/PERMISSIONS_V2.md): `view_all` → every user; `view` → the
+ * requester's OWN department. A Department filter narrows within that scope — asking for
+ * another department without `view_all` returns nothing rather than widening the scope.
+ *
+ * Before catalog v2 both toggles derived the same `read` flag and this checked `read`,
+ * so "View Users" and "View All Users" were indistinguishable.
  */
 function userScope(req: Request): svc.UserListScope {
-  // S4: anyone who can VIEW the Users module (userManagement:read — the route gate) sees
-  // ALL users, same as an admin. A Supervisor with only 'view' is therefore view-only
-  // (the action buttons are gated on write/approve). A Department filter narrows the list.
-  const canViewAll = req.user!.permissions['userManagement']?.read === true;
-  const departmentId = typeof req.query.departmentId === 'string' && req.query.departmentId ? req.query.departmentId : undefined;
-  return canViewAll
-    ? { all: true, departmentId }
-    : { departmentId: departmentId ?? req.user!.departmentId, excludeUserId: req.user!.id };
+  const filter = typeof req.query.departmentId === 'string' && req.query.departmentId ? req.query.departmentId : undefined;
+  const scope = usersScope(req.user!);
+  if (scope.all) return { all: true, departmentId: filter };
+  const own = scope.departmentId ?? NO_MATCH;
+  return { departmentId: filter && filter !== own ? NO_MATCH : own };
+}
+const NO_MATCH = '__no_match__';
+
+/**
+ * "Edit User" covers general fields; the reporting manager and functional roles are
+ * "Assign Reporting Manager / Functional Role". Each field that actually CHANGES needs
+ * its own toggle — compared with the stored record, because the edit form always sends
+ * every field.
+ */
+const ASSIGN_FIELDS = ['supervisorId', 'designationId', 'designationIds'] as const;
+const IGNORED_FIELDS = new Set(['reasonForChange', 'signature']);
+async function assertUserEditRights(req: Request) {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const current = (await prisma.user.findFirst({ where: { id: req.params.id, isDeleted: false } })) as Record<string, unknown> | null;
+  if (!current) throw AppError.notFound('User not found');
+  const norm = (v: unknown) =>
+    Array.isArray(v) ? JSON.stringify([...v].map(String).sort()) : v === '' || v === undefined ? null : JSON.stringify(v);
+  const changed = Object.keys(body).filter((k) => {
+    if (IGNORED_FIELDS.has(k) || body[k] === undefined) return false;
+    if (k === 'designationIds') {
+      const stored = Array.isArray(current.designationIds) ? current.designationIds : current.designationId ? [current.designationId] : [];
+      return norm(body[k]) !== norm(stored);
+    }
+    return norm(body[k]) !== norm(current[k] ?? null);
+  });
+  const needsAssign = changed.some((k) => (ASSIGN_FIELDS as readonly string[]).includes(k));
+  const needsEdit = changed.some((k) => !(ASSIGN_FIELDS as readonly string[]).includes(k));
+  if (needsAssign && !hasPermission(req.user!.permissions, 'userManagement', 'assign')) {
+    throw AppError.forbidden('Assign Reporting Manager / Functional Role permission is required to change the manager or functional role.');
+  }
+  if (needsEdit && !hasPermission(req.user!.permissions, 'userManagement', 'edit')) {
+    throw AppError.forbidden('Edit User permission is required to change these details.');
+  }
 }
 
 export const list = asyncHandler(async (req: Request, res: Response) => {
-  const q = paginationQuery.parse(req.query);
+  const q = { ...paginationQuery.parse(req.query), isActive: req.query.isActive === 'true' ? true : req.query.isActive === 'false' ? false : undefined };
   const r = await svc.listUsers(q, userScope(req));
   sendPaginated(res, r.data, { page: r.page, pageSize: r.pageSize, total: r.total });
 });
@@ -104,6 +141,7 @@ export const checkRequestDecision = asyncHandler(async (req: Request, res: Respo
 });
 
 export const get = asyncHandler(async (req: Request, res: Response) => {
+  if (req.params.id !== req.user!.id) await assertInUsersScope(req.user!, req.params.id);
   sendSuccess(res, await svc.getUser(req.params.id));
 });
 
@@ -113,23 +151,37 @@ export const myProfile = asyncHandler(async (req: Request, res: Response) => {
 });
 
 export const update = asyncHandler(async (req: Request, res: Response) => {
+  await assertUserEditRights(req);
+  await assertInUsersScope(req.user!, req.params.id);
   sendSuccess(res, await svc.updateUser(req.params.id, req.body, req), 'User updated');
 });
 
 export const changeRoles = asyncHandler(async (req: Request, res: Response) => {
+  await assertInUsersScope(req.user!, req.params.id);
   const r = await svc.changeRoles(req.params.id, req.body.roleIds, req);
   sendSuccess(res, r, 'Roles updated');
 });
 
 export const activate = asyncHandler(async (req: Request, res: Response) => {
+  await assertInUsersScope(req.user!, req.params.id);
   sendSuccess(res, await svc.activateUser(req.params.id, req), 'User activated');
 });
 
 export const deactivate = asyncHandler(async (req: Request, res: Response) => {
+  await assertInUsersScope(req.user!, req.params.id);
   sendSuccess(res, await svc.deactivateUser(req.params.id, req), 'User deactivated');
 });
 
 // S5: edit / deactivate a team member from My Team (hierarchy-scoped in the service).
+/**
+ * Load a team member for the My Team edit form. Guarded by team:edit and the same hierarchy
+ * check as the update itself, so editing a team member does not need Users → View (which
+ * the form used to borrow through GET /users/:id).
+ */
+export const getTeamMember = asyncHandler(async (req: Request, res: Response) => {
+  await svc.assertTeamManageAccess({ id: req.user!.id, permissions: req.user!.permissions as Record<string, Record<string, boolean>> }, req.params.id);
+  sendSuccess(res, await svc.getUser(req.params.id));
+});
 export const updateTeamMember = asyncHandler(async (req: Request, res: Response) => {
   await svc.assertTeamManageAccess({ id: req.user!.id, permissions: req.user!.permissions as Record<string, Record<string, boolean>> }, req.params.id);
   sendSuccess(res, await svc.updateUser(req.params.id, req.body, req), 'Team member updated');
@@ -174,10 +226,12 @@ export const teamHistory = asyncHandler(async (req: Request, res: Response) => {
 
 // CR-15/16: user lifecycle aggregate + release-stage transition.
 export const lifecycle = asyncHandler(async (req: Request, res: Response) => {
+  if (req.params.id !== req.user!.id) await assertInUsersScope(req.user!, req.params.id);
   sendSuccess(res, await svc.getUserLifecycle(req.params.id));
 });
 
 export const setReleaseStage = asyncHandler(async (req: Request, res: Response) => {
+  await assertInUsersScope(req.user!, req.params.id);
   sendSuccess(res, await svc.setReleaseStage(req.params.id, req.body.stage, req), 'Release stage updated');
 });
 

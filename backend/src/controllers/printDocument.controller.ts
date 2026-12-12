@@ -6,7 +6,6 @@ import { recordEvent } from '../services/auditTrail.service';
 import { getOrgInfo } from '../services/systemConfig.service';
 import { renderDocumentPdf } from '../utils/printDocument';
 import { PRINT_DOCUMENTS } from '../services/printDocument.service';
-import type { PermissionAction } from '@izlearn/shared';
 
 /**
  * Render one printable document as a PDF.
@@ -26,10 +25,20 @@ export const render = asyncHandler(async (req: Request, res: Response) => {
   const def = PRINT_DOCUMENTS[docType];
   if (!def) throw AppError.notFound(`Unknown document type "${docType}".`);
 
+  // Only strings are forwarded; arrays (?a=1&a=2) and nested objects are dropped rather than
+  // reaching a builder that expects a scalar.
+  const params: Record<string, string | undefined> = {};
+  for (const [k, v] of Object.entries(req.query)) {
+    if (typeof v === 'string') params[k] = v;
+  }
+
   // Permission is declared per document type, so it is checked here rather than as route
-  // middleware (the route cannot know which document is being asked for).
+  // middleware (the route cannot know which document is being asked for). The caller's
+  // OWN record (CV, JD, assessment result) is always printable; the permission governs
+  // other people's.
   const [module, action] = def.permission;
-  if (!hasPermission(req.user!.permissions, module, action as PermissionAction)) {
+  const own = def.isOwn ? await def.isOwn({ requester: req.user!, params }) : false;
+  if (!own && !hasPermission(req.user!.permissions, module, action)) {
     await recordEvent({
       action: 'ACCESS_DENIED',
       entityType: 'Module',
@@ -37,13 +46,6 @@ export const render = asyncHandler(async (req: Request, res: Response) => {
       newValue: { requiredAction: action, document: docType, roles: req.user!.roleNames },
     });
     throw AppError.forbidden(`You do not have "${action}" permission on ${module}.`);
-  }
-
-  // Only strings are forwarded; arrays (?a=1&a=2) and nested objects are dropped rather than
-  // reaching a builder that expects a scalar.
-  const params: Record<string, string | undefined> = {};
-  for (const [k, v] of Object.entries(req.query)) {
-    if (typeof v === 'string') params[k] = v;
   }
 
   const [doc, org] = await Promise.all([

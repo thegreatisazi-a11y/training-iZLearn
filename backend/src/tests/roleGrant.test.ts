@@ -1,37 +1,34 @@
 import type { PermissionMatrix } from '@izlearn/shared';
 import { canDecideUserRequest, canGrantRolePermissions } from '../utils/roleGrant';
 
-const matrix = (scheduling: Record<string, boolean>, other: Record<string, unknown> = {}) =>
-  ({ scheduling, ...other }) as PermissionMatrix;
+const m = (x: Record<string, Record<string, boolean>>) => x as unknown as PermissionMatrix;
 
-describe('role grant scheduling scope comparison', () => {
-  const supervisor = matrix({ view: true, read: true, view_team: true });
-
-  it('allows an all-record administrator to grant team scope without a redundant team flag', () => {
-    expect(canGrantRolePermissions(matrix({ view: true, read: true, view_all: true }), [supervisor])).toBe(true);
+describe('canGrantRolePermissions (exact catalog keys)', () => {
+  it('allows granting toggles the actor holds', () => {
+    expect(canGrantRolePermissions(m({ scheduling: { view: true, create: true } }), [m({ scheduling: { view: true } })])).toBe(true);
   });
 
-  it('recognizes all-record scope even when the narrower scope flag is false', () => {
-    expect(canGrantRolePermissions(matrix({ view: true, read: true, view_all: true, view_team: false }), [supervisor])).toBe(true);
+  it('refuses a toggle the actor lacks', () => {
+    expect(canGrantRolePermissions(m({ scheduling: { view: true } }), [m({ scheduling: { view: true, complete: true } })])).toBe(false);
   });
 
-  it('does not let own-record access grant team scope', () => {
-    expect(canGrantRolePermissions(matrix({ view: true, read: true, view_all: false }), [supervisor])).toBe(false);
+  it('does not let a broad legacy flag stand in for an exact toggle', () => {
+    expect(canGrantRolePermissions(m({ userManagement: { write: true, read: true } }), [m({ userManagement: { reset_password: true } })])).toBe(false);
   });
 
-  it('does not let team scope grant all-record access', () => {
-    expect(canGrantRolePermissions(supervisor, [matrix({ view: true, read: true, view_all: true })])).toBe(false);
+  it('ignores legacy flags and unknown keys in the requested roles', () => {
+    expect(canGrantRolePermissions(m({}), [m({ scheduling: { read: true, write: true, not_a_catalog_key: true }, retiredModule: { view: true } })])).toBe(true);
   });
 
-  it('does not infer unrelated write or module permissions from all-record scope', () => {
-    const actor = matrix({ view: true, read: true, view_all: true });
-    expect(canGrantRolePermissions(actor, [matrix({ view_team: true, edit: true })])).toBe(false);
-    expect(canGrantRolePermissions(actor, [matrix({ view_team: true }, { userManagement: { approve: true } })])).toBe(false);
+  it('merges several requested roles', () => {
+    const actor = m({ cv: { view: true }, jobDescription: { view: true } });
+    expect(canGrantRolePermissions(actor, [m({ cv: { view: true } }), m({ jobDescription: { view: true } })])).toBe(true);
+    expect(canGrantRolePermissions(actor, [m({ cv: { view: true } }), m({ jobDescription: { view_all: true } })])).toBe(false);
   });
 
-  it('uses the same scope comparison for eligible request decisions without bypassing approval permission', () => {
-    const actor = matrix({ view: true, read: true, view_all: true }, { userRequests: { approve: true } });
-    expect(canDecideUserRequest(actor, [supervisor])).toBe(true);
-    expect(canDecideUserRequest({ ...actor, userRequests: { approve: false } } as PermissionMatrix, [supervisor])).toBe(false);
+  it('request decisions also need userRequests:approve', () => {
+    const actor = m({ cv: { view: true }, userRequests: { approve: true } });
+    expect(canDecideUserRequest(actor as PermissionMatrix, [m({ cv: { view: true } })])).toBe(true);
+    expect(canDecideUserRequest(m({ cv: { view: true }, userRequests: { approve: false } }), [m({ cv: { view: true } })])).toBe(false);
   });
 });

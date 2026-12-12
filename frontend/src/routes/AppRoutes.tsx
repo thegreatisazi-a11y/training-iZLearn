@@ -1,6 +1,5 @@
 import { lazy, Suspense } from 'react';
 import { Routes, Route, Navigate, useParams } from 'react-router-dom';
-import type { PermissionAction } from '@izlearn/shared';
 import { AppShell } from '@/components/layout/AppShell';
 import { ProtectedRoute } from './ProtectedRoute';
 import { PermissionRoute } from './PermissionRoute';
@@ -50,7 +49,7 @@ function LegacyTopicRedirect() {
   return <Navigate to={{ pathname: `/courses/${id}`, search: window.location.search }} replace />;
 }
 
-const gate = (module: string, action: PermissionAction, el: JSX.Element) => (
+const gate = (module: string, action: string, el: JSX.Element) => (
   <PermissionRoute module={module} action={action}>
     {el}
   </PermissionRoute>
@@ -65,43 +64,43 @@ export function AppRoutes() {
           <Route path="/change-password" element={<ChangePasswordPage />} />
           <Route element={<AppShell />}>
             <Route path="/" element={<DashboardPage />} />
-            <Route path="/users" element={gate('userManagement', 'read', <UsersPage />)} />
+            <Route path="/users" element={gate('userManagement', 'view', <UsersPage />)} />
             <Route path="/users/requests" element={gate('userRequests', 'view', <UserRequestsPage />)} />
-            <Route path="/users/bulk" element={gate('userManagement', 'bulk_upload' as PermissionAction, <UserBulkUploadPage />)} />
-            <Route path="/roles" element={gate('roleManagement', 'read', <RolesPage />)} />
-            <Route path="/masters" element={gate('masterSetup', 'read', <MastersPage />)} />
-            <Route path="/courses" element={gate('courseManagement', 'read', <TopicsPage />)} />
-            <Route path="/courses/:id" element={gate('courseManagement', 'read', <TopicDetailPage />)} />
+            <Route path="/users/bulk" element={gate('userManagement', 'bulk_upload', <UserBulkUploadPage />)} />
+            <Route path="/roles" element={gate('roleManagement', 'view', <RolesPage />)} />
+            <Route path="/masters" element={gate('masterSetup', 'view', <MastersPage />)} />
+            <Route path="/courses" element={gate('courseManagement', 'view', <TopicsPage />)} />
+            <Route path="/courses/:id" element={gate('courseManagement', 'view', <TopicDetailPage />)} />
             {/* Legacy /topics links (bookmarks, older emails, browser history) still resolve. */}
             <Route path="/topics" element={<Navigate to="/courses" replace />} />
             <Route path="/topics/:id" element={<LegacyTopicRedirect />} />
-            <Route path="/bundles" element={gate('bundleManagement', 'read', <BundlesPage />)} />
-            <Route path="/bundles/:id" element={gate('bundleManagement', 'read', <BundleDetailPage />)} />
-            <Route path="/materials" element={gate('materialManagement', 'read', <MaterialLibraryPage />)} />
-            <Route path="/materials/:id/view" element={gate('materialManagement', 'read', <MaterialViewerPage />)} />
+            <Route path="/bundles" element={gate('bundleManagement', 'view', <BundlesPage />)} />
+            <Route path="/bundles/:id" element={gate('bundleManagement', 'view', <BundleDetailPage />)} />
+            <Route path="/materials" element={gate('materialManagement', 'view', <MaterialLibraryPage />)} />
+            <Route path="/materials/:id/view" element={gate('materialManagement', 'view', <MaterialViewerPage />)} />
             <Route path="/my-trainings" element={<MyTrainingsPage />} />
-            <Route path="/team" element={gate('team', 'read', <MyTeamPage />)} />
-            <Route path="/team/:userId" element={gate('team', 'read', <TeamMemberPage />)} />
-            <Route path="/job-descriptions" element={gate('jobDescription', 'read', <JDPage />)} />
+            <Route path="/team" element={gate('team', 'view', <MyTeamPage />)} />
+            <Route path="/team/:userId" element={gate('team', 'view', <TeamMemberPage />)} />
+            <Route path="/job-descriptions" element={gate('jobDescription', 'view', <JDPage />)} />
             <Route path="/job-descriptions/templates/new" element={gate('jobDescription', 'create', <JDTemplateEditorPage />)} />
             <Route path="/job-descriptions/templates/:id" element={gate('jobDescription', 'edit', <JDTemplateEditorPage />)} />
             <Route path="/my-jd" element={<MyJobDescriptionPage />} />
             <Route path="/my-cv" element={<MyCVPage />} />
-            <Route path="/team-cvs" element={gate('team', 'read', <TeamCVsPage />)} />
-            <Route path="/tni" element={gate('tni', 'read', <TNIPage />)} />
-            <Route path="/schedules" element={gate('scheduling', 'read', <SchedulesPage />)} />
-            <Route path="/schedules/:id/attendance" element={gate('attendance', 'read', <AttendancePage />)} />
-            <Route path="/assessments" element={gate('assessments', 'read', <AssessmentsPage />)} />
+            <Route path="/team-cvs" element={gate('cv', 'view', <TeamCVsPage />)} />
+            <Route path="/tni" element={gate('tni', 'view', <TNIPage />)} />
+            <Route path="/schedules" element={gate('scheduling', 'view', <SchedulesPage />)} />
+            <Route path="/schedules/:id/attendance" element={gate('attendance', 'view', <AttendancePage />)} />
+            <Route path="/assessments" element={gate('assessments', 'view', <AssessmentsPage />)} />
             {/* Taking assigned training is a personal action — any authenticated user
                 can take training assigned to them (ownership enforced server-side). */}
             <Route path="/assessments/take/:topicId" element={<TakeAssessmentPage />} />
-            <Route path="/certificates" element={gate('certificates', 'read', <CertificatesPage />)} />
+            <Route path="/certificates" element={gate('certificates', 'view', <CertificatesPage />)} />
             <Route path="/admin/certificate-templates" element={gate('certificateTemplates', 'view', <CertificateTemplatesPage />)} />
-            <Route path="/feedback" element={gate('feedback', 'read', <FeedbackPage />)} />
-            <Route path="/announcements" element={gate('announcements', 'read', <AnnouncementsPage />)} />
-            <Route path="/reports" element={gate('reports', 'read', <ReportsPage />)} />
-            <Route path="/audit-trail" element={gate('auditTrail', 'read', <AuditTrailPage />)} />
-            <Route path="/system-config" element={gate('systemConfig', 'read', <SystemConfigPage />)} />
+            <Route path="/feedback" element={gate('feedback', 'view', <FeedbackPage />)} />
+            <Route path="/announcements" element={gate('announcements', 'view', <AnnouncementsPage />)} />
+            <Route path="/reports" element={gate('reports', 'view', <ReportsPage />)} />
+            <Route path="/audit-trail" element={gate('auditTrail', 'view', <AuditTrailPage />)} />
+            <Route path="/system-config" element={gate('systemConfig', 'view', <SystemConfigPage />)} />
             <Route path="/backups" element={gate('backup', 'view', <BackupsPage />)} />
             <Route path="/profile" element={<ProfilePage />} />
             <Route path="*" element={<NotFoundPage />} />

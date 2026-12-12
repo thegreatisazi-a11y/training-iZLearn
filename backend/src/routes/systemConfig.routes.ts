@@ -15,20 +15,20 @@ import { bulkUpdateConfigSchema, updateNotificationSettingSchema } from '@izlear
 const router = Router();
 router.use(authenticate);
 
-router.get('/', requirePermission('systemConfig', 'read'), c.list);
+router.get('/', requirePermission('systemConfig', 'view'), c.list);
 router.patch(
   '/',
-  requirePermission('systemConfig', 'write'),
+  requirePermission('systemConfig', 'edit'),
   requireReasonForChange,
   validate(bulkUpdateConfigSchema),
   c.update,
 );
 
 // Module 10: notification & email-template settings (per-module, catalog-driven).
-router.get('/notifications', requirePermission('systemConfig', 'read'), c.listNotifications);
+router.get('/notifications', requirePermission('systemConfig', 'view'), c.listNotifications);
 router.patch(
   '/notifications/:type',
-  requirePermission('systemConfig', 'write'),
+  requirePermission('systemConfig', 'edit'),
   validate(updateNotificationSettingSchema),
   c.updateNotification,
 );

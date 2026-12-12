@@ -13,10 +13,10 @@ jest.mock('../services/role.service', () => ({}));
 jest.mock('../services/tni.service', () => ({}));
 jest.mock('../services/cv.service', () => ({}));
 jest.mock('../services/assessment.service', () => ({}));
-jest.mock('../services/permissionTable.service', () => ({ TABLE_PERMISSIONS: {}, buildPermissionTable: jest.fn() }), { virtual: true });
+jest.mock('../services/permissionTable.service', () => ({ TABLE_PERMISSIONS: {}, buildPermissionTable: jest.fn() }));
 jest.mock('../services/systemConfig.service', () => ({ getOrgInfo: jest.fn(async () => ({ name: 'Test company', timezone: 'UTC' })) }));
 jest.mock('../services/auditTrail.service', () => ({ recordEvent: jest.fn() }));
-jest.mock('../config/logger', () => ({ logger: { error: jest.fn(), warn: jest.fn() } }));
+jest.mock('../config/logger', () => ({ logger: { error: jest.fn(), warn: jest.fn(), info: jest.fn() } }));
 jest.mock('../utils/pdfGenerator', () => ({ renderPdfFromHtml: jest.fn(async () => Buffer.from('%PDF-test')) }));
 
 let permissions: any;

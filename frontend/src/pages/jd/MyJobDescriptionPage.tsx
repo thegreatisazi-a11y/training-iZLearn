@@ -39,7 +39,9 @@ interface HistJD {
   approvedByName?: string | null;
 }
 function JdHistoryDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const canPrint = useAuthStore((s) => s.hasPermission)('jobDescription', 'print');
+  // Your OWN record is always printable/exportable (docs/PERMISSIONS_V2.md); the CV / JD
+  // print and export toggles govern other people's records only. The API agrees (isOwn).
+  const canPrint = true;
   const { data, isLoading } = useQuery({
     queryKey: ['my-jd-history'],
     queryFn: () => svc.jds.mineHistory() as unknown as Promise<HistJD[]>,
@@ -121,7 +123,9 @@ function myJdState(j: { status: string; acknowledgedAt?: string | null }): { lab
 
 export default function MyJobDescriptionPage() {
   const qc = useQueryClient();
-  const canPrint = useAuthStore((s) => s.hasPermission)('jobDescription', 'print');
+  // Your OWN record is always printable/exportable (docs/PERMISSIONS_V2.md); the CV / JD
+  // print and export toggles govern other people's records only. The API agrees (isOwn).
+  const canPrint = true;
   // Acknowledge form: tick the statement (Approve) or pick Reject + a comment to send back.
   const [accepted, setAccepted] = useState(false);
   const [decision, setDecision] = useState<Decision>('APPROVE');

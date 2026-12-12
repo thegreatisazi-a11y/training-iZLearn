@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import * as c from '../controllers/user.controller';
 import { authenticate } from '../middlewares/auth.middleware';
-import { requirePermission, requireExactPermission } from '../middlewares/rbac.middleware';
+import { requirePermission, requireExactPermission, requireAnyPermission } from '../middlewares/rbac.middleware';
 import { validate } from '../middlewares/validate.middleware';
 import { requireReasonForChange } from '../middlewares/reasonForChange.middleware';
 import { uploadExcel } from '../middlewares/upload.middleware';
@@ -17,7 +17,7 @@ const router = Router();
 router.use(authenticate);
 
 // Users
-router.get('/', requirePermission('userManagement', 'read'), c.list);
+router.get('/', requirePermission('userManagement', 'view'), c.list);
 // CR-12: export the (filtered) users list. Must precede '/:id' so it is not captured as an id.
 router.get('/export', requirePermission('userManagement', 'export'), c.exportUsers);
 // Item F: the user's OWN full profile — self-scoped (any authenticated user). Must
@@ -56,6 +56,7 @@ router.post(
 // the controller enforces the hierarchy (supervisor → direct reports only; admin/
 // coordinator → anyone). The underlying update/deactivate is still e-signed. These
 // literal '/team-member/...' paths never collide with '/:id' (single-segment).
+router.get('/team-member/:id', requireExactPermission('team', 'edit'), c.getTeamMember);
 router.patch(
   '/team-member/:id',
   requireExactPermission('team', 'edit'),
@@ -91,10 +92,10 @@ router.post(
 router.post('/bulk/commit', requireExactPermission('userManagement', 'bulk_upload'), c.bulkCommit);
 
 // Single user
-router.get('/:id', requirePermission('userManagement', 'read'), c.get);
+router.get('/:id', requirePermission('userManagement', 'view'), c.get);
 router.patch(
   '/:id',
-  requirePermission('userManagement', 'write'),
+  requireAnyPermission('userManagement', ['edit', 'assign']),
   requireReasonForChange,
   validate(updateUserSchema),
   c.update,
@@ -118,10 +119,11 @@ router.post(
   requireReasonForChange,
   c.deactivate,
 );
-// Reset password — authorization is enforced in the service: an admin with the explicit
-// userManagement:reset_password permission may reset anyone (except a SUPER_ADMIN, unless
-// they are one); a supervisor may reset only their own DIRECT reports. So no blanket
-// permission guard here (only auth + reason).
+// Reset password — two toggles reach this route, each with its own scope, so the check is
+// in the service (user.service.resetPassword): Users → Reset Password within the Users
+// scope, or My Team → Reset Team Password within the My Team scope. Nothing else grants
+// it. Resetting a built-in administrator additionally needs the built-in administrator
+// role active.
 router.post(
   '/:id/reset-password',
   requireReasonForChange,
@@ -129,7 +131,7 @@ router.post(
 );
 
 // CR-15/16: user lifecycle aggregate (read) + release-stage transition (approve + e-sign).
-router.get('/:id/lifecycle', requirePermission('userManagement', 'read'), c.lifecycle);
+router.get('/:id/lifecycle', requirePermission('userManagement', 'view'), c.lifecycle);
 router.post(
   '/:id/release-stage',
   requirePermission('userManagement', 'approve'),

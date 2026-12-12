@@ -8,6 +8,7 @@ export * from './enums';
 export * from './exportNaming';
 export * from './auditLabels';
 export * from './permissionCatalog';
+export * from './roleDefaults';
 export * from './notificationCatalog';
 export * from './notificationSetting';
 export * from './auth';

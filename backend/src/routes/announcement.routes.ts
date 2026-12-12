@@ -1,7 +1,8 @@
 import { Router } from 'express';
 import * as c from '../controllers/announcement.controller';
 import { authenticate } from '../middlewares/auth.middleware';
-import { requirePermission } from '../middlewares/rbac.middleware';
+import { prisma } from '../config/prisma';
+import { requirePermission, requirePermissionIfActiveChanges } from '../middlewares/rbac.middleware';
 import { validate } from '../middlewares/validate.middleware';
 import { requireReasonForChange } from '../middlewares/reasonForChange.middleware';
 import { createAnnouncementSchema, updateAnnouncementSchema } from '@izlearn/shared';
@@ -25,6 +26,8 @@ router.post('/', requirePermission('announcements', 'create'), validate(createAn
 router.patch(
   '/:id',
   requirePermission('announcements', 'edit'),
+  // Re-activating (isActive false → true) is the reverse of Archive, so it needs Archive.
+  requirePermissionIfActiveChanges('announcements', 'archive', (id) => prisma.announcement.findUnique({ where: { id }, select: { isActive: true } })),
   requireReasonForChange,
   validate(updateAnnouncementSchema),
   c.update,

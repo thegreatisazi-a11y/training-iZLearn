@@ -21,5 +21,5 @@ export const team = asyncHandler(async (req: Request, res: Response) =>
 
 // Supervisor approves/rejects a submitted CV (scope enforced in the service).
 export const reviewUser = asyncHandler(async (req: Request, res: Response) =>
-  sendSuccess(res, await svc.reviewCV(req.params.userId, reviewCvSchema.parse(req.body), req.user!), 'CV review recorded'),
+  sendSuccess(res, await svc.reviewCV(req.params.userId, reviewCvSchema.parse(req.body), req), 'CV review recorded'),
 );

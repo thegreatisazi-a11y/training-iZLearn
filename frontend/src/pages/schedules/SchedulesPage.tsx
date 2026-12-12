@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { PageHeader } from '@/components/common/PageHeader';
+import { ExportMenu } from '@/components/common/ExportMenu';
+import { printDocument, downloadDocumentPdf } from '@/lib/printDocument';
 import { DataTable, type Column } from '@/components/common/DataTable';
 import { MultiSelect } from '@/components/common/MultiSelect';
 import { ReasonForChangeDialog } from '@/components/common/ReasonForChangeDialog';
@@ -15,6 +17,7 @@ import { useAuthStore } from '@/store/authStore';
 import { svc } from '@/services';
 import { apiError } from '@/lib/axios';
 import { toast } from '@/store/uiStore';
+import { ESignatureModal, type ESignaturePayload } from '@/components/common/ESignatureModal';
 import { formatDate, formatDateTime } from '@/lib/format';
 
 interface ScheduleRow {
@@ -61,7 +64,10 @@ function useLookup(kind: 'topics' | 'users') {
   return useQuery({
     queryKey: [kind, 'lookup'],
     queryFn: async () => {
-      const r = kind === 'topics' ? await svc.topics.list({ pageSize: 200 }) : await svc.users.list({ pageSize: 200 });
+      // People come from Scheduling's own lookup (guarded by Create / Record Completion),
+      // not the Users module, so scheduling training needs no Users access.
+      if (kind === 'users') return (await svc.lookups.people('scheduling')) as unknown as Array<Record<string, unknown>>;
+      const r = await svc.topics.list({ pageSize: 200 });
       return r.data as Array<Record<string, unknown>>;
     },
   });
@@ -231,8 +237,10 @@ function OjtDialog({ open, onClose, onSaved }: { open: boolean; onClose: () => v
     if (userId && evaluatorId === userId) setEvaluatorId('');
   }, [userId, evaluatorId]);
 
+  const [signOpen, setSignOpen] = useState(false);
   const mutation = useMutation({
-    mutationFn: () =>
+    // Recording completion is e-signed (21 CFR 11.10(e)) — the API requires it since catalog v2.
+    mutationFn: (signature: Omit<ESignaturePayload, 'reason'>) =>
       svc.schedules.createOjt({
         topicId,
         userId,
@@ -243,6 +251,7 @@ function OjtDialog({ open, onClose, onSaved }: { open: boolean; onClose: () => v
         evaluationScore: Number(evaluationScore),
         content: content || undefined,
         remarks: remarks || undefined,
+        signature,
       }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['ojt-records'] });
@@ -256,6 +265,7 @@ function OjtDialog({ open, onClose, onSaved }: { open: boolean; onClose: () => v
   });
 
   return (
+    <>
     <Dialog
       open={open}
       onClose={onClose}
@@ -265,8 +275,8 @@ function OjtDialog({ open, onClose, onSaved }: { open: boolean; onClose: () => v
           <Button variant="outline" onClick={onClose} disabled={mutation.isPending}>
             Cancel
           </Button>
-          <Button onClick={() => mutation.mutate()} disabled={mutation.isPending || !topicId || !userId || !evaluatorValid || !evaluationDate || !evaluationScore}>
-            {mutation.isPending ? 'Saving…' : 'Save'}
+          <Button onClick={() => setSignOpen(true)} disabled={mutation.isPending || !topicId || !userId || !evaluatorValid || !evaluationDate || !evaluationScore}>
+            {mutation.isPending ? 'Saving…' : 'Sign & Save…'}
           </Button>
         </>
       }
@@ -299,6 +309,19 @@ function OjtDialog({ open, onClose, onSaved }: { open: boolean; onClose: () => v
       </Field>
       {error && <p className="text-sm text-red-600">{error}</p>}
     </Dialog>
+    <ESignatureModal
+      open={signOpen}
+      onClose={() => setSignOpen(false)}
+      title="Sign to record on-the-job training"
+      defaultMeaning="Performed"
+      hideMeaning
+      onConfirm={async (sig) => {
+        const { reason: _reason, ...signature } = sig;
+        await mutation.mutateAsync(signature);
+        setSignOpen(false);
+      }}
+    />
+    </>
   );
 }
 
@@ -340,8 +363,10 @@ function OfflineDialog({ open, onClose, onSaved }: { open: boolean; onClose: () 
     }
   }, [trainerSel, isExtTrainer, traineeIds]);
 
+  const [signOpen, setSignOpen] = useState(false);
   const mutation = useMutation({
-    mutationFn: () =>
+    // Recording completion is e-signed (21 CFR 11.10(e)) — the API requires it since catalog v2.
+    mutationFn: (signature: Omit<ESignaturePayload, 'reason'>) =>
       svc.schedules.createOffline({
         topicId,
         venue,
@@ -352,6 +377,7 @@ function OfflineDialog({ open, onClose, onSaved }: { open: boolean; onClose: () 
         durationMinutes: Number(durationMinutes),
         trainingDate,
         traineeIds,
+        signature,
       }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['offline-records'] });
@@ -365,6 +391,7 @@ function OfflineDialog({ open, onClose, onSaved }: { open: boolean; onClose: () 
   });
 
   return (
+    <>
     <Dialog
       open={open}
       onClose={onClose}
@@ -374,8 +401,8 @@ function OfflineDialog({ open, onClose, onSaved }: { open: boolean; onClose: () 
           <Button variant="outline" onClick={onClose} disabled={mutation.isPending}>
             Cancel
           </Button>
-          <Button onClick={() => mutation.mutate()} disabled={mutation.isPending || !topicId || !venue || !resolvedTrainerName || !durationMinutes || !trainingDate}>
-            {mutation.isPending ? 'Saving…' : 'Save'}
+          <Button onClick={() => setSignOpen(true)} disabled={mutation.isPending || !topicId || !venue || !resolvedTrainerName || !durationMinutes || !trainingDate}>
+            {mutation.isPending ? 'Saving…' : 'Sign & Save…'}
           </Button>
         </>
       }
@@ -405,11 +432,31 @@ function OfflineDialog({ open, onClose, onSaved }: { open: boolean; onClose: () 
       </Field>
       {error && <p className="text-sm text-red-600">{error}</p>}
     </Dialog>
+    <ESignatureModal
+      open={signOpen}
+      onClose={() => setSignOpen(false)}
+      title="Sign to record offline training"
+      defaultMeaning="Performed"
+      hideMeaning
+      onConfirm={async (sig) => {
+        const { reason: _reason, ...signature } = sig;
+        await mutation.mutateAsync(signature);
+        setSignOpen(false);
+      }}
+    />
+    </>
   );
 }
 
 export default function SchedulesPage() {
-  const canWrite = useAuthStore((s) => s.hasPermission)('scheduling', 'write');
+  // Each action follows its own Scheduling toggle (catalog v2).
+  const can = useAuthStore((s) => s.hasPermission);
+  const canCreate = can('scheduling', 'create');
+  const canEdit = can('scheduling', 'edit');
+  const canComplete = can('scheduling', 'complete');
+  const canPrint = can('scheduling', 'print');
+  const canExport = can('scheduling', 'export');
+  const canViewAttendance = can('attendance', 'view');
   const qc = useQueryClient();
   const [page, setPage] = useState(1);
   const [tab, setTab] = useState('schedules');
@@ -453,10 +500,10 @@ export default function SchedulesPage() {
       header: '',
       render: (r) => (
         <div className="flex gap-2">
-          <Link to={`/schedules/${r.id}/attendance`} className="text-sm font-medium text-primary hover:underline">
+          {canViewAttendance && <Link to={`/schedules/${r.id}/attendance`} className="text-sm font-medium text-primary hover:underline">
             Attendance
-          </Link>
-          {canWrite && r.status !== 'CANCELLED' && r.status !== 'COMPLETED' && (
+          </Link>}
+          {canEdit && r.status !== 'CANCELLED' && r.status !== 'COMPLETED' && (
             <button className="text-sm font-medium text-red-600 hover:underline" onClick={() => setCancelTarget(r)}>
               Cancel
             </button>
@@ -494,16 +541,30 @@ export default function SchedulesPage() {
         title="Training Scheduling"
         description="Plan classroom sessions and record offline / on-the-job training."
         actions={
-          canWrite && (
-            <>
-              <Button variant="outline" onClick={() => setDialog('ojt')}>
-                Record OJT
-              </Button>
-              <Button variant="outline" onClick={() => setDialog('offline')}>
-                Record Offline Training
-              </Button>
-              <Button onClick={() => setDialog('new')}>New Schedule</Button>
-            </>
+          (canCreate || canComplete || canPrint || canExport) && (
+            <div className="flex flex-wrap gap-2">
+              {(canPrint || canExport) && <ExportMenu
+                formats={[...(canExport ? (['csv', 'excel', 'pdf'] as const) : []), ...(canPrint ? (['print'] as const) : [])]}
+                onSelect={(format) => {
+                  const type = tab === 'ojt' ? 'ojt' : tab === 'offline' ? 'offline' : 'schedules';
+                  if (format === 'print') return void printDocument(type);
+                  if (format === 'pdf') return void downloadDocumentPdf(`${type}-export`);
+                  void svc.tableExport(type, {}, format === 'excel' ? 'xlsx' : 'csv').catch((e) => toast.error(apiError(e)));
+                }}
+              />}
+              {/* Recording completed training is "Record Completion / Waive" (e-signed). */}
+              {canComplete && (
+                <Button variant="outline" onClick={() => setDialog('ojt')}>
+                  Record OJT
+                </Button>
+              )}
+              {canComplete && (
+                <Button variant="outline" onClick={() => setDialog('offline')}>
+                  Record Offline Training
+                </Button>
+              )}
+              {canCreate && <Button onClick={() => setDialog('new')}>New Schedule</Button>}
+            </div>
           )
         }
       />

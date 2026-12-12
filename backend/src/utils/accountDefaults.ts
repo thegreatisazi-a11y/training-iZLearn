@@ -1,8 +1,19 @@
 import { randomInt } from 'crypto';
 
-/** Capitalize name initials without lowercasing names such as McDonald. */
+/**
+ * Capitalize name initials without lowercasing names such as McDonald. A word typed ENTIRELY
+ * in capitals (two or more letters, e.g. "KUMAR", caps lock) is not a deliberate spelling, so
+ * it is title-cased — each part after a hyphen or apostrophe too ("O'BRIEN" → "O'Brien").
+ */
 export function normalizePersonName(name: string): string {
-  return name.trim().split(/\s+/u).map((part) => part.replace(/\p{L}/u, (letter) => letter.toUpperCase())).join(' ');
+  return name.trim().split(/\s+/u).map(normalizeNamePart).join(' ');
+}
+
+function normalizeNamePart(part: string): string {
+  const letters = part.match(/\p{L}/gu) ?? [];
+  const allCaps = letters.length >= 2 && part === part.toUpperCase() && part !== part.toLowerCase();
+  if (allCaps) return part.toLowerCase().replace(/(^|[-'’])(\p{L})/gu, (_m, sep: string, letter: string) => sep + letter.toUpperCase());
+  return part.replace(/\p{L}/u, (letter) => letter.toUpperCase());
 }
 
 /** Short, cryptographically random temporary credentials; omit easily confused characters. */

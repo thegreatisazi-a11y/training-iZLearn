@@ -94,8 +94,6 @@ export default function JDPage() {
   const meId = useAuthStore((s) => s.user?.id);
 
   // Select option sources.
-  const canViewUsers = useAuthStore((s) => s.hasPermission)('userManagement', 'view');
-  const { data: users } = useQuery({ queryKey: ['users', 'all'], queryFn: () => svc.users.list({ pageSize: 1000, includeInactive: true }), enabled: canViewUsers });
   const { data: lookups } = useQuery({ queryKey: ['jd-form-lookups'], queryFn: () => svc.jds.formLookups(), enabled: canAssign || canCreateTemplate || canEditTemplate });
   // Assign JD only to the supervisor's OWN team members — and never to themselves.
   // Loaded only when the Assign dialog is open.
@@ -107,10 +105,8 @@ export default function JDPage() {
   const assignUserOptions = ((teamData?.data ?? []) as { id: string; fullName: string; employeeId?: string }[])
     .filter((u) => u.id !== meId)
     .map((u) => ({ value: u.id, label: u.employeeId ? `${u.fullName} (${u.employeeId})` : u.fullName }));
-  // Resolve approver id → name for the "Approved By" column (show name, not the UUID).
-  const userName = new Map(((users?.data ?? []) as { id: string; fullName: string }[]).map((u) => [u.id, u.fullName]));
-  // Employee code (employeeId) per user, for the JD document header.
-  const userCode = new Map(((users?.data ?? []) as { id: string; employeeId?: string }[]).map((u) => [u.id, u.employeeId ?? '']));
+  // Employee name and code come with each JD from the server (enrichJdsForDisplay), so
+  // this page no longer borrows the Users list — which needed Users → View — to name them.
   const departmentOptions = (lookups?.departments ?? []).map((d) => ({ value: d.id, label: d.name }));
   // D-JD1: JD templates are keyed by Functional Role (DesignationMaster).
   const frList = lookups?.functionalRoles ?? [];
@@ -228,8 +224,8 @@ export default function JDPage() {
     onError: (e) => toast.error(apiError(e)),
   });
 
-  const jdEmployeeName = (jd: JD) => jd.userFullName ?? (jd.userId ? userName.get(jd.userId) ?? '—' : '—');
-  const jdEmployeeCode = (jd: JD) => jd.employeeCode || (jd.userId ? userCode.get(jd.userId) || '—' : '—');
+  const jdEmployeeName = (jd: JD) => jd.userFullName ?? '—';
+  const jdEmployeeCode = (jd: JD) => jd.employeeCode || '—';
   const jdDepartment = (jd: JD) => jd.departmentName || (jd.departmentId ? deptName.get(jd.departmentId) ?? '—' : '—');
   const jdRole = (jd: JD) => jd.functionalRoleName || (jd.functionalRoleId ? frName.get(jd.functionalRoleId) ?? '—' : '—');
 
@@ -245,7 +241,7 @@ export default function JDPage() {
       header: 'User',
       render: (r) => (
         <span className="font-medium text-slate-800">
-          {r.userFullName ?? (r.userId ? userName.get(r.userId) ?? '—' : '—')}
+          {r.userFullName ?? '—'}
         </span>
       ),
     },

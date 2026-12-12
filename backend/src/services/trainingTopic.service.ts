@@ -681,6 +681,137 @@ async function markSignatoriesComplete(topicId: string, actorId: string) {
  *    changeReason) and remain visible only in Archived Materials / history.
  *  - the live question set is COPIED to the new version so it is usable.
  */
+/**
+ * Clone a course ("Clone Course", courseManagement:clone) into a NEW, independent course.
+ *
+ * The copy is a DRAFT at version 1 with its own course code, so nothing about it is live
+ * until someone with Publish publishes it. It carries the settings, functional roles, the
+ * current (non-staged) materials and the live, active question set. It deliberately does
+ * NOT carry assignments, attempts, certificates, version history, staged draft edits or
+ * bundle membership — those belong to the source course's record, and adding the copy to
+ * a bundle would push it to that bundle's learners.
+ *
+ * E-signed (Approved): the copy is a new controlled record. The source is unchanged.
+ */
+export async function cloneTopic(id: string, input: { title?: string }, req: Request) {
+  const src = await prisma.trainingTopic.findFirst({ where: { id, isDeleted: false } });
+  if (!src) throw AppError.notFound('Course not found');
+
+  // Check every file BEFORE anything is created or signed, so a missing file refuses the
+  // clone cleanly instead of leaving a half-copied draft behind.
+  const materials = await prisma.trainingMaterial.findMany({
+    where: { topicId: src.id, isDeleted: false, isStaged: false, isCurrentVersion: true, isObsolete: false },
+  });
+  for (const m of materials) {
+    if (!(await storage.objectExists(m.filePath))) {
+      throw AppError.conflict(`Material "${m.originalFileName}" is missing from storage, so the course cannot be cloned.`);
+    }
+  }
+
+  await signFromRequest(req, 'TrainingTopic', id, 'Approved');
+  const actorId = req.user!.id;
+
+  // generateTopicCode is sequence-based; skip past any code already taken so a deleted or
+  // revised course can never cause a unique-key collision.
+  let sequence = (await prisma.trainingTopic.count()) + 1;
+  while (await prisma.trainingTopic.findUnique({ where: { topicCode: generateTopicCode(sequence) } })) sequence++;
+  const topicCode = generateTopicCode(sequence);
+
+  const created = await prisma.trainingTopic.create({
+    data: {
+      topicCode,
+      // The course number / SOP number identify the SOURCE document; the author sets the
+      // copy's own numbers before publishing.
+      topicNumber: null,
+      sopNumber: null,
+      title: input.title?.trim() || `Copy of ${src.title}`,
+      description: src.description,
+      trainingType: src.trainingType,
+      trainingTypes: (src.trainingTypes ?? [src.trainingType]) as Prisma.InputJsonValue,
+      status: 'DRAFT',
+      departmentId: src.departmentId,
+      designationId: src.designationId,
+      designationIds: (src.designationIds ?? []) as Prisma.InputJsonValue,
+      roleId: src.roleId,
+      roleIds: (src.roleIds ?? []) as Prisma.InputJsonValue,
+      requiresAssessment: src.requiresAssessment,
+      assessmentTimeMinutes: src.assessmentTimeMinutes,
+      signatoryUserIds: (src.signatoryUserIds ?? []) as Prisma.InputJsonValue,
+      signatories: (src.signatories ?? []) as Prisma.InputJsonValue,
+      sequenceIndex: null,
+      durationMinutes: src.durationMinutes,
+      passingScorePercent: src.passingScorePercent,
+      maxAttempts: src.maxAttempts,
+      questionLimit: src.questionLimit,
+      randomizeQuestions: src.randomizeQuestions,
+      showExplanations: src.showExplanations,
+      blockAfterMaxAttempts: src.blockAfterMaxAttempts,
+      refresherIntervalMonths: src.refresherIntervalMonths,
+      materialViewSeconds: src.materialViewSeconds,
+      // Dates are author-controlled for the new document; never inherited.
+      effectiveDate: null,
+      reviewDate: null,
+      currentVersion: 1,
+      createdBy: actorId,
+    },
+  });
+
+  // Current, live materials only — each file is physically copied, so archiving or
+  // replacing a file on one course never affects the other.
+  for (const m of materials) {
+    const storedFileName = generateStoredName(m.originalFileName);
+    const destKey = `materials/${storedFileName}`;
+    await storage.copyObject(m.filePath, destKey);
+    await prisma.trainingMaterial.create({
+      data: {
+        topicId: created.id,
+        originalFileName: m.originalFileName,
+        storedFileName,
+        filePath: destKey,
+        fileType: m.fileType,
+        fileSize: m.fileSize,
+        requiredViewSeconds: m.requiredViewSeconds,
+        version: 1,
+        isCurrentVersion: true,
+        createdBy: actorId,
+      },
+    });
+  }
+
+  // The live, active question set (no staged edits/adds, no pending removals).
+  const questions = await prisma.question.findMany({
+    where: { topicId: src.id, isDeleted: false, isActive: { not: false }, isStaged: { not: true }, pendingRemoval: { not: true } },
+  });
+  for (const q of questions) {
+    await prisma.question.create({
+      data: {
+        topicId: created.id,
+        topicVersion: 1,
+        questionText: q.questionText,
+        questionType: q.questionType,
+        options: q.options === null ? null : (q.options as Prisma.InputJsonValue),
+        correctAnswer: q.correctAnswer as Prisma.InputJsonValue,
+        explanation: q.explanation,
+        helpText: q.helpText,
+        isMandatory: q.isMandatory,
+        ...(q.shuffleOptions != null ? { shuffleOptions: q.shuffleOptions } : {}),
+        createdBy: actorId,
+      },
+    });
+  }
+
+  // Same TNI requirement sync a newly created course gets.
+  await syncTniRequirementsFromTopic(created.id, (src.designationIds as string[] | null) ?? (src.designationId ? [src.designationId] : []), actorId);
+  return { ...created, clonedFromTopicId: src.id, materialCount: materials.length, questionCount: questions.length };
+}
+
+/**
+ * Create a new content version of a course.
+ *
+ * NOT routed since permission catalog v2: the `/topics/:id/revise` route and the
+ * "Revise (New Version)" toggle were removed (Edit + Publish already versions a course,
+ * and Clone covers copying). Kept, per repo convention, rather than deleted.
+ */
 export async function reviseTopic(id: string, req: Request) {
   const old = await prisma.trainingTopic.findFirst({ where: { id, isDeleted: false } });
   if (!old) throw AppError.notFound('Training course not found');
@@ -802,14 +933,16 @@ export async function reviseTopic(id: string, req: Request) {
   // pending-removal flags prevents duplicates, un-published edits silently going live, and
   // questions staged for removal being resurrected on the new version. (`{ not: true }`
   // also matches records where the flag is absent, per Prisma+Mongo semantics.)
+  // Inactive questions are not part of the live paper, so they are not carried forward.
   const questions = await prisma.question.findMany({
-    where: { topicId: old.id, isDeleted: false, isStaged: { not: true }, pendingRemoval: { not: true } },
+    where: { topicId: old.id, isDeleted: false, isActive: { not: false }, isStaged: { not: true }, pendingRemoval: { not: true } },
   });
   for (const q of questions) {
     await prisma.question.create({
       data: {
         topicId: created.id,
         topicVersion: nextVersion,
+        ...(q.shuffleOptions != null ? { shuffleOptions: q.shuffleOptions } : {}),
         questionText: q.questionText,
         questionType: q.questionType,
         options: q.options === null ? null : (q.options as Prisma.InputJsonValue),

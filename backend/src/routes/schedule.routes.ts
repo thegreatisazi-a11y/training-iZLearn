@@ -17,30 +17,30 @@ const router = Router();
 router.use(authenticate);
 
 // OJT (specific routes before '/:id')
-router.post('/ojt', requirePermission('scheduling', 'write'), validate(ojtRecordSchema), c.createOjt);
-router.get('/ojt/list', requirePermission('scheduling', 'read'), c.listOjt);
+router.post('/ojt', requirePermission('scheduling', 'complete'), validate(ojtRecordSchema), c.createOjt);
+router.get('/ojt/list', requirePermission('scheduling', 'view'), c.listOjt);
 
 // Offline / classroom records
-router.get('/offline/list', requirePermission('scheduling', 'read'), c.listOffline);
-router.post('/offline', requirePermission('scheduling', 'write'), validate(offlineTrainingSchema), c.createOffline);
+router.get('/offline/list', requirePermission('scheduling', 'view'), c.listOffline);
+router.post('/offline', requirePermission('scheduling', 'complete'), validate(offlineTrainingSchema), c.createOffline);
 router.post(
   '/offline/:id/attendance-sheet',
-  requirePermission('scheduling', 'write'),
+  requirePermission('scheduling', 'complete'),
   uploadFile.single('file'),
   c.uploadOfflineSheet,
 );
 
 // Schedules
-router.get('/', requirePermission('scheduling', 'read'), c.list);
-router.get('/:id', requirePermission('scheduling', 'read'), c.get);
-router.post('/', requirePermission('scheduling', 'write'), validate(createScheduleSchema), c.create);
+router.get('/', requirePermission('scheduling', 'view'), c.list);
+router.get('/:id', requirePermission('scheduling', 'view'), c.get);
+router.post('/', requirePermission('scheduling', 'create'), validate(createScheduleSchema), c.create);
 router.patch(
   '/:id',
-  requirePermission('scheduling', 'write'),
+  requirePermission('scheduling', 'edit'),
   requireReasonForChange,
   validate(updateScheduleSchema),
   c.update,
 );
-router.post('/:id/cancel', requirePermission('scheduling', 'write'), requireReasonForChange, c.cancel);
+router.post('/:id/cancel', requirePermission('scheduling', 'edit'), requireReasonForChange, c.cancel);
 
 export default router;

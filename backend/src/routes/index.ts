@@ -34,6 +34,8 @@ import documentTypeMasterRoutes from './documentTypeMaster.routes';
 import designationRoutes from './designation.routes';
 import bundleRoutes from './bundle.routes';
 import printDocumentRoutes from './printDocument.routes';
+import permissionTableRoutes from './permissionTable.routes';
+import lookupRoutes from './lookup.routes';
 
 const router = Router();
 
@@ -55,6 +57,7 @@ router.use('/job-descriptions', jobDescriptionRoutes);
 router.use('/cv', cvRoutes);
 router.use('/personal-documents', personalDocumentRoutes);
 router.use('/tni', tniRoutes);
+router.use('/lookups', lookupRoutes);
 router.use('/retake-requests', retakeRoutes);
 router.use('/feedback', feedbackRoutes);
 router.use('/announcements', announcementRoutes);
@@ -63,6 +66,7 @@ router.use('/audit-trail', auditTrailRoutes);
 router.use('/system-config', systemConfigRoutes);
 router.use('/reports', reportRoutes);
 router.use('/print', printDocumentRoutes);
+router.use('/table-export', permissionTableRoutes);
 router.use('/dashboard', dashboardRoutes);
 router.use('/admin', adminRoutes);
 router.use('/admin/certificate-templates', certificateTemplateRoutes);

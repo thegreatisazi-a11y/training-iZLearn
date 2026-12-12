@@ -1,14 +1,15 @@
 import { Router } from 'express';
 import * as c from '../controllers/trainingTopic.controller';
 import { authenticate } from '../middlewares/auth.middleware';
-import { requirePermission } from '../middlewares/rbac.middleware';
+import { requirePermission, requireAnyPermission } from '../middlewares/rbac.middleware';
 import { validate } from '../middlewares/validate.middleware';
 import { requireReasonForChange, captureReasonIfPresent } from '../middlewares/reasonForChange.middleware';
 import {
   createTopicSchema,
   updateTopicSchema,
   updateTopicStatusSchema,
-  reviseTopicSchema,
+  // reviseTopicSchema, — the /revise route is retired (catalog v2)
+  cloneTopicSchema,
 } from '@izlearn/shared';
 
 /**
@@ -34,11 +35,10 @@ router.get('/:id', c.get);
 // Roles & Access Control) so it can be granted/restricted independently of course view.
 router.get('/:id/history', requirePermission('topicVersionHistory', 'view'), c.history);
 router.post('/', requirePermission('courseManagement', 'create'), validate(createTopicSchema), c.create);
-// Publish/archive: 'edit' covers publish; archiving is additionally gated on the
-// 'archive' verb inside the controller.
+// The controller checks the specific action for the requested target status.
 router.patch(
   '/:id/status',
-  requirePermission('courseManagement', 'edit'),
+  requireAnyPermission('courseManagement', ['approve', 'archive']),
   requireReasonForChange,
   validate(updateTopicStatusSchema),
   c.updateStatus,
@@ -55,16 +55,26 @@ router.patch(
 // G4: publish a published course's staged draft edits to the live record (e-signed).
 router.post(
   '/:id/publish-draft',
-  requirePermission('courseManagement', 'edit'),
+  requirePermission('courseManagement', 'approve'),
   requireReasonForChange,
   c.publishDraftChanges,
 );
+// Removed in permission catalog v2 (Edit + Publish already creates a new version; Clone
+// covers copying). Kept commented, per repo convention.
+// router.post(
+//   '/:id/revise',
+//   requirePermission('courseManagement', 'revise'),
+//   requireReasonForChange,
+//   validate(reviseTopicSchema),
+//   c.revise,
+// );
+// Clone into a new DRAFT course with its own code (e-signed in the service).
 router.post(
-  '/:id/revise',
-  requirePermission('courseManagement', 'revise'),
+  '/:id/clone',
+  requirePermission('courseManagement', 'clone'),
   requireReasonForChange,
-  validate(reviseTopicSchema),
-  c.revise,
+  validate(cloneTopicSchema),
+  c.clone,
 );
 router.delete(
   '/:id',

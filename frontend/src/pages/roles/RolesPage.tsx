@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Eye, ChevronDown, ChevronRight, Search } from 'lucide-react';
 import { InfoTooltip } from '@/components/ui/InfoTooltip';
-import { PERMISSION_CATALOG, PERMISSION_CATEGORIES, type PermModuleDef } from '@izlearn/shared';
+import { PERMISSION_CATALOG, PERMISSION_CATEGORIES, dependantsOf, permissionLabel, requiresOf, type PermModuleDef } from '@izlearn/shared';
 import { PageHeader } from '@/components/common/PageHeader';
 import { DataTable, type Column } from '@/components/common/DataTable';
 import { Button } from '@/components/ui/button';
@@ -29,6 +29,33 @@ interface RoleRow {
   /** The built-in administrator role: renameable and editable, but never deletable. */
   isSystem?: boolean;
   permissions?: PermMatrix;
+  /** Built-in baseline this role started as — Restore Default falls back to its factory matrix. */
+  factoryKey?: string | null;
+  /** Set by "Save as Default". */
+  defaultPermissions?: PermMatrix | null;
+  defaultSavedAt?: string | null;
+}
+
+/**
+ * Switch one toggle and keep the matrix consistent with the catalog's declared
+ * dependencies: turning a toggle ON also turns on what it requires (transitively);
+ * turning one OFF also turns off what depends on it. The API rejects a matrix that breaks
+ * a dependency, so the editor never produces one.
+ */
+function setWithDependencies(matrix: PermMatrix, module: string, action: string, on: boolean): PermMatrix {
+  const next: PermMatrix = Object.fromEntries(Object.entries(matrix).map(([m, f]) => [m, { ...f }]));
+  const queue = [`${module}:${action}`];
+  const seen = new Set<string>();
+  while (queue.length) {
+    const ref = queue.shift()!;
+    if (seen.has(ref)) continue;
+    seen.add(ref);
+    const [m, a] = ref.split(':');
+    if (!next[m]) continue;
+    next[m][a] = on;
+    queue.push(...(on ? requiresOf(m, a) : dependantsOf(m, a)));
+  }
+  return next;
 }
 
 
@@ -98,11 +125,11 @@ function PermissionEditor({
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
 
   const set = (next: PermMatrix) => !readOnly && onChange?.(next);
-  const toggleAction = (mod: string, key: string) => set({ ...value, [mod]: { ...value[mod], [key]: !value[mod]?.[key] } });
+  const toggleAction = (mod: string, key: string) => set(setWithDependencies(value, mod, key, !value[mod]?.[key]));
   const setModule = (def: PermModuleDef, on: boolean) => {
-    const flags: Record<string, boolean> = {};
-    for (const a of def.actions) flags[a.key] = on;
-    set({ ...value, [def.module]: flags });
+    let next = value;
+    for (const a of def.actions) next = setWithDependencies(next, def.module, a.key, on);
+    set(next);
   };
   const setAll = (on: boolean) => {
     const next: PermMatrix = {};
@@ -208,6 +235,11 @@ function PermissionEditor({
                                     <InfoTooltip text={a.description} className="shrink-0" />
                                   </span>
                                   <span className="block font-mono text-[10px] text-slate-400">{a.key}</span>
+                                  {requiresOf(def.module, a.key).length > 0 && (
+                                    <span className="block text-[11px] text-slate-500">
+                                      Requires: {requiresOf(def.module, a.key).map(permissionLabel).join(', ')}
+                                    </span>
+                                  )}
                                 </span>
                                 <Toggle on={on} disabled={readOnly} onClick={() => toggleAction(def.module, a.key)} />
                               </div>
@@ -232,7 +264,11 @@ type StatusFilter = 'active' | 'inactive' | 'all';
 export default function RolesPage() {
   const qc = useQueryClient();
   const hasPermission = useAuthStore((s) => s.hasPermission);
-  const canWrite = hasPermission('roleManagement', 'write');
+  // Each action follows its own toggle (catalog v2): New Role → Create, Edit / Save as
+  // Default / Restore Default → Edit, Set Active / Inactive → Archive.
+  const canCreate = hasPermission('roleManagement', 'create');
+  const canEdit = hasPermission('roleManagement', 'edit');
+  const canArchive = hasPermission('roleManagement', 'archive');
   const canPrint = hasPermission('roleManagement', 'print');
   const canExport = hasPermission('roleManagement', 'export');
 
@@ -257,7 +293,8 @@ export default function RolesPage() {
   type SignState =
     | { kind: 'create' }
     | { kind: 'edit'; id: string; reason: string }
-    | { kind: 'toggle'; id: string; isActive: boolean; reason: string };
+    | { kind: 'toggle'; id: string; isActive: boolean; reason: string }
+    | { kind: 'saveDefault' | 'restoreDefault'; id: string; reason: string };
   const [signState, setSignState] = useState<SignState | null>(null);
 
   const params = { page, pageSize: 50, search: search || undefined, includeInactive: statusFilter !== 'active' };
@@ -308,7 +345,23 @@ export default function RolesPage() {
         id: signState.id,
         body: { roleName: editName.trim(), description: editDesc.trim() || undefined, permissions: editMatrix, reasonForChange: signState.reason, signature },
       });
-    } else {
+    } else if (signState.kind === 'saveDefault' || signState.kind === 'restoreDefault') {
+      const body = { reasonForChange: signState.reason, signature };
+      try {
+        if (signState.kind === 'saveDefault') {
+          await svc.roles.saveDefault(signState.id, body);
+          toast.success('Current permissions saved as this role’s default.');
+        } else {
+          const r = (await svc.roles.restoreDefault(signState.id, body)) as { restoredFrom?: string; unchanged?: boolean };
+          toast.success(r.unchanged ? 'Permissions already match the default.' : `Permissions restored to the ${r.restoredFrom === 'saved' ? 'saved' : 'factory'} default.`);
+        }
+      } catch (e) {
+        toast.error(apiError(e));
+        throw e;
+      }
+      qc.invalidateQueries({ queryKey: ['roles'] });
+      setEditRole(null);
+    } else if (signState.kind === 'toggle') {
       await toggleMutation.mutateAsync({ id: signState.id, body: { isActive: signState.isActive, reasonForChange: signState.reason, signature } });
     }
     setSignState(null);
@@ -370,12 +423,12 @@ export default function RolesPage() {
           <Button size="sm" variant="ghost" onClick={() => setViewRole(r)}>
             <Eye className="h-4 w-4" /> View
           </Button>
-          {canWrite && (
+          {(canEdit || canArchive) && (
             <>
-              <Button size="sm" variant="outline" onClick={() => openEdit(r)}>Edit</Button>
+              {canEdit && <Button size="sm" variant="outline" onClick={() => openEdit(r)}>Edit</Button>}
               {/* The built-in administrator role cannot be deactivated (the server refuses
                   it): don't offer an action that is guaranteed to fail. */}
-              {!r.isSystem && (
+              {canArchive && !r.isSystem && (
                 <Button size="sm" variant={r.isActive ? 'outline' : 'primary'} onClick={() => { setToggleTarget(r); setToggleReason(''); }}>
                   {r.isActive ? 'Set Inactive' : 'Set Active'}
                 </Button>
@@ -407,7 +460,7 @@ export default function RolesPage() {
                 }}
               />
             )}
-            {canWrite && <Button onClick={() => setCreateOpen(true)}><Plus className="h-4 w-4" /> New Role</Button>}
+            {canCreate && <Button onClick={() => setCreateOpen(true)}><Plus className="h-4 w-4" /> New Role</Button>}
           </div>
         }
       />
@@ -472,6 +525,31 @@ export default function RolesPage() {
         className="max-w-5xl"
         footer={
           <>
+            {/* Save as Default records the role's SAVED permissions (not unsaved edits);
+                Restore Default returns to that, or to the factory default for a built-in
+                role. Both use the reason below and an e-signature. */}
+            <div className="mr-auto flex flex-wrap gap-2">
+              <Button
+                variant="outline"
+                disabled={!editRole || editChanged || reason.trim().length < 5}
+                title={editChanged ? 'Save or cancel your changes first — the default is the role’s saved permissions.' : reason.trim().length < 5 ? 'Enter a reason for change first.' : undefined}
+                onClick={() => editRole && setSignState({ kind: 'saveDefault', id: editRole.id, reason: reason.trim() })}
+              >
+                Save as Default
+              </Button>
+              <Button
+                variant="outline"
+                disabled={!editRole || !(editRole.defaultPermissions || editRole.factoryKey) || reason.trim().length < 5}
+                title={
+                  editRole && !(editRole.defaultPermissions || editRole.factoryKey)
+                    ? 'No default has been saved for this role yet.'
+                    : reason.trim().length < 5 ? 'Enter a reason for change first.' : undefined
+                }
+                onClick={() => editRole && setSignState({ kind: 'restoreDefault', id: editRole.id, reason: reason.trim() })}
+              >
+                Restore Default
+              </Button>
+            </div>
             <Button variant="outline" onClick={() => setEditRole(null)} disabled={updateMutation.isPending}>Cancel</Button>
             <Button
               disabled={updateMutation.isPending || reason.trim().length < 5 || !editChanged || !editName.trim()}

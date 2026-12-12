@@ -2,7 +2,11 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '../config/prisma';
 import { AppError } from '../utils/response';
 import type { AuthUser } from '../types';
+import type { Request } from 'express';
 import { hasOrgWideScope } from '../utils/accessScope';
+import { assertInTeamScope } from '../utils/dataScope';
+import { signFromRequest } from './eSignature.service';
+import { auditContext } from '../utils/auditContext';
 import type { UpsertCvInput, ReviewCvInput, PaginationQuery } from '@izlearn/shared';
 import { upsertCvSchema } from '@izlearn/shared';
 import { notifyCvSubmitted, notifyCvReviewed } from './notification.service';
@@ -15,12 +19,19 @@ import { notifyCvSubmitted, notifyCvReviewed } from './notification.service';
  */
 
 /**
- * Org-wide CV access — the cv:view_all permission (or org-wide team scope), configurable
- * in Roles & Access Control. Was `roleNames.includes('SUPER_ADMIN')`, which no admin
- * could see or grant to another role.
+ * Org-wide CV access — "View All CVs" (cv:view_all) and nothing else. My Team org-wide
+ * used to imply it, which made a My Team toggle silently grant every CV in the
+ * organisation (docs/PERMISSIONS_V2.md).
  */
 function isAdmin(user: AuthUser): boolean {
-  return hasOrgWideScope(user.permissions, 'cv') || hasOrgWideScope(user.permissions, 'team');
+  return hasOrgWideScope(user.permissions, 'cv');
+}
+
+/** Another user's CV is reachable within the CV scope: View All CVs → anyone, View Team CVs → direct reports. */
+async function assertCvInScope(targetUserId: string, requester: AuthUser, message: string) {
+  const target = await prisma.user.findFirst({ where: { id: targetUserId, isDeleted: false }, select: { id: true } });
+  if (!target) throw AppError.notFound('User not found');
+  await assertInTeamScope(requester, 'cv', targetUserId, 'view', message);
 }
 
 /** Read-only header pulled from the user record (name / code / functional role / dept). */
@@ -149,20 +160,20 @@ export async function upsertMyCV(userId: string, input: UpsertCvInput) {
 }
 
 /**
- * Supervisor review of a submitted CV. Only the owner's supervisor (or an admin) may act,
- * and only a CV in SUBMITTED state can be decided. Reject requires a comment (schema-enforced).
+ * Review of a submitted CV ("Review CV", cv:review on the route) within the CV scope.
+ * Never your own CV; only a SUBMITTED CV can be decided; reject requires a comment
+ * (schema-enforced). The decision is e-signed (21 CFR 11.10(e)) — before catalog v2 it
+ * was unsigned and gated by "View Own CV".
  */
-export async function reviewCV(targetUserId: string, input: ReviewCvInput, requester: AuthUser) {
-  if (!isAdmin(requester)) {
-    const target = await prisma.user.findFirst({ where: { id: targetUserId, isDeleted: false }, select: { supervisorId: true } });
-    if (!target) throw AppError.notFound('User not found');
-    if (target.supervisorId !== requester.id) {
-      throw AppError.forbidden('You may only review the CVs of your direct reports.');
-    }
-  }
+export async function reviewCV(targetUserId: string, input: ReviewCvInput, req: Request) {
+  const requester = req.user!;
+  if (targetUserId === requester.id) throw AppError.forbidden('You cannot review your own CV.');
+  await assertCvInScope(targetUserId, requester, 'You may only review CVs within your CV scope.');
   const cv = await prisma.curriculumVitae.findFirst({ where: { userId: targetUserId, isDeleted: false } });
   if (!cv) throw AppError.notFound('CV not found');
   if (cv.status !== 'SUBMITTED') throw AppError.conflict('Only a submitted CV can be reviewed.');
+  await signFromRequest(req, 'CurriculumVitae', cv.id, input.decision === 'APPROVE' ? 'Approved' : 'Rejected');
+  auditContext.setActionOverride(input.decision === 'APPROVE' ? 'APPROVE' : 'REJECT');
   const updated = await prisma.curriculumVitae.update({
     where: { id: cv.id },
     data: {
@@ -179,21 +190,17 @@ export async function reviewCV(targetUserId: string, input: ReviewCvInput, reque
 
 /** Visibility-gated read of another user's CV (owner / supervisor / admin only). */
 export async function getUserCV(targetUserId: string, requester: AuthUser) {
-  if (targetUserId !== requester.id && !isAdmin(requester)) {
-    const target = await prisma.user.findFirst({ where: { id: targetUserId, isDeleted: false }, select: { supervisorId: true } });
-    if (!target) throw AppError.notFound('User not found');
-    if (target.supervisorId !== requester.id) {
-      throw AppError.forbidden('You may only view your own CV or the CVs of your direct reports.');
-    }
+  if (targetUserId !== requester.id) {
+    await assertCvInScope(targetUserId, requester, 'You may only view your own CV or CVs within your CV scope.');
   }
   return getMyCV(targetUserId);
 }
 
-/** Team CVs: SUPER_ADMIN sees everyone; a supervisor sees only their direct reports. */
+/** Team CVs: View All CVs sees everyone; View Team CVs only direct reports (never yourself — that is My CV). */
 export async function listTeamCVs(requester: AuthUser, q: PaginationQuery) {
   const where: Prisma.UserWhereInput = {
     isDeleted: false,
-    ...(isAdmin(requester) ? {} : { supervisorId: requester.id }),
+    ...(isAdmin(requester) ? { id: { not: requester.id } } : { supervisorId: requester.id }),
     ...(q.search
       ? { OR: [{ fullName: { contains: q.search, mode: 'insensitive' } }, { employeeId: { contains: q.search, mode: 'insensitive' } }] }
       : {}),

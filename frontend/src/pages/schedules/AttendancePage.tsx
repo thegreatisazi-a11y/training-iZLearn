@@ -3,6 +3,8 @@ import { useParams, Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft } from 'lucide-react';
 import { PageHeader } from '@/components/common/PageHeader';
+import { ExportMenu } from '@/components/common/ExportMenu';
+import { downloadDocumentPdf } from '@/lib/printDocument';
 import { DataTable, type Column } from '@/components/common/DataTable';
 import { FileUpload } from '@/components/common/FileUpload';
 import { EmptyState } from '@/components/common/EmptyState';
@@ -55,7 +57,11 @@ const STATUS_OPTS = [
 export default function AttendancePage() {
   const { id = '' } = useParams();
   const qc = useQueryClient();
-  const canWrite = useAuthStore((s) => s.hasPermission)('attendance', 'write');
+  // Marking a new row needs Create; changing a recorded status needs Edit — the API checks
+  // each per row, so the marking tools show for either.
+  const can = useAuthStore((s) => s.hasPermission);
+  const canWrite = can('attendance', 'create') || can('attendance', 'edit');
+  const canExport = can('attendance', 'export');
 
   const attendance = useQuery({
     queryKey: ['attendance', id],
@@ -143,11 +149,17 @@ export default function AttendancePage() {
         title="Attendance"
         description={schedule.data?.topicTitle ? `Session: ${schedule.data.topicTitle}` : undefined}
         actions={
+          <div className="flex gap-2">
+          {canExport && <ExportMenu formats={['csv', 'excel', 'pdf']} onSelect={(format) => {
+            if (format === 'pdf') return void downloadDocumentPdf('attendance-export', { scheduleId: id });
+            void svc.tableExport('attendance', { scheduleId: id }, format === 'excel' ? 'xlsx' : 'csv').catch((e) => toast.error(apiError(e)));
+          }} />}
           <Link to="/schedules">
             <Button variant="outline">
               <ArrowLeft className="h-4 w-4" /> Back to Schedules
             </Button>
           </Link>
+          </div>
         }
       />
 

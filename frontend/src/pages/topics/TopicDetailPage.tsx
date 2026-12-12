@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Download, Trash2, Plus, Pencil, RefreshCw, Library, Eye, X } from 'lucide-react';
+import { ArrowLeft, Download, Trash2, Plus, Pencil, RefreshCw, Library, Eye, X, Copy } from 'lucide-react';
+import { CloneCourseDialog } from '@/components/common/CloneCourseDialog';
 import { MultiSelect } from '@/components/common/MultiSelect';
 import DOMPurify from 'dompurify';
 import { questionType, trainingType, type QuestionType } from '@izlearn/shared';
@@ -9,6 +10,8 @@ import { toDateInput, todayInput } from '@/lib/format';
 import { formatDateTime } from '@/lib/format';
 import { InlineFileViewer } from '@/components/common/InlineFileViewer';
 import { PageHeader } from '@/components/common/PageHeader';
+import { ExportMenu } from '@/components/common/ExportMenu';
+import { downloadDocumentPdf } from '@/lib/printDocument';
 import { DataTable, Column } from '@/components/common/DataTable';
 import { FileUpload } from '@/components/common/FileUpload';
 import { ReasonForChangeDialog } from '@/components/common/ReasonForChangeDialog';
@@ -205,13 +208,34 @@ export default function TopicDetailPage() {
   const can = useAuthStore((s) => s.hasPermission);
   const canEdit = can('courseManagement', 'edit');
   const canArchive = can('courseManagement', 'archive');
+  // Publish / Unpublish / Publish changes are the Publish toggle (courseManagement:approve),
+  // enforced separately from Edit by the API.
+  const canPublish = can('courseManagement', 'approve');
+  const canClone = can('courseManagement', 'clone');
+  const [cloneOpen, setCloneOpen] = useState(false);
   const canBundleEdit = can('bundleManagement', 'edit');
-  const canManage = canEdit || canArchive || canBundleEdit;
-  const canMaterialWrite = can('materialManagement', 'write');
-  const canQuestionWrite = can('questionBank', 'write');
+  const canManage = canEdit || canArchive || canBundleEdit || canPublish || canClone;
+  // Each material / question action follows its own toggle, as the API enforces it
+  // (catalog v2): upload/attach → Create, replace/read time → Edit, delete/discard → Archive.
+  const canMaterialCreate = can('materialManagement', 'create');
+  const canMaterialEdit = can('materialManagement', 'edit');
+  const canMaterialArchive = can('materialManagement', 'archive');
+  const canMaterialWrite = canMaterialCreate || canMaterialEdit || canMaterialArchive;
+  // The Materials and Questions tabs show those modules' own records (the Questions tab
+  // includes the answer key), so they need Material Library / Question Bank → View — a
+  // real dependency, unlike a picker. Without it the tab says so instead of sending a
+  // request the server refuses (each refusal is also an ACCESS_DENIED audit row).
+  const canViewMaterials = can('materialManagement', 'view');
+  const canViewQuestions = can('questionBank', 'view');
+  const canMaterialDownload =
+    canMaterialWrite || ['create', 'edit', 'clone', 'approve', 'archive'].some((a) => can('courseManagement', a));
+  const canQuestionCreate = can('questionBank', 'create');
+  const canQuestionEdit = can('questionBank', 'edit');
+  const canQuestionArchive = can('questionBank', 'archive');
   // "Version History" is its own permission (topicVersionHistory:view) — controls the
   // Version History tab within a course.
   const canViewHistory = can('topicVersionHistory', 'view');
+  const canExportHistory = can('topicVersionHistory', 'export');
 
   const [tab, setTab] = useState('materials');
   const [deletingMaterial, setDeletingMaterial] = useState<Material | null>(null);
@@ -258,12 +282,12 @@ export default function TopicDetailPage() {
   const { data: materials, isLoading: matLoading } = useQuery({
     queryKey: ['materials', { topicId: id }],
     queryFn: () => svc.materials.list({ topicId: id, pageSize: 200 }),
-    enabled: !!id,
+    enabled: !!id && canViewMaterials,
   });
   const { data: questions, isLoading: qLoading } = useQuery({
     queryKey: ['questions', { topicId: id }],
     queryFn: () => svc.questions.list({ topicId: id, pageSize: 200 }),
-    enabled: !!id,
+    enabled: !!id && canViewQuestions,
   });
   const { data: history, isLoading: histLoading } = useQuery({
     queryKey: ['topic-history', id],
@@ -281,10 +305,13 @@ export default function TopicDetailPage() {
     enabled: bundleDialogOpen,
   });
   // Resolve "changed by" user names for the Archived Materials section.
-  const { data: usersForNames } = useQuery({
-    queryKey: ['users', 'names'],
-    queryFn: () => svc.users.list({ pageSize: 1000, includeInactive: true }),
-    enabled: (tab === 'materials' && canMaterialWrite) || tab === 'history',
+  // Through the course's own lookup (View Courses, or View Version History on the History
+  // tab) — not the Users list, which needs Users → View.
+  const namesVia: 'courses' | 'version-history' | null = can('courseManagement', 'view') ? 'courses' : canViewHistory ? 'version-history' : null;
+  const { data: peopleNames } = useQuery({
+    queryKey: ['lookups', 'people-names', namesVia],
+    queryFn: () => svc.lookups.peopleNames(namesVia!),
+    enabled: !!namesVia && ((tab === 'materials' && canMaterialWrite) || tab === 'history'),
   });
   const editLookups = useQuery({
     queryKey: ['course-form-lookups'],
@@ -661,7 +688,7 @@ export default function TopicDetailPage() {
       render: (r) => {
         const secs = r.requiredViewSeconds ?? 0;
         const label = secs > 0 ? `${Math.round((secs / 60) * 10) / 10} min` : '—';
-        return canMaterialWrite ? (
+        return canMaterialEdit ? (
           <button type="button" className="text-primary hover:underline" onClick={() => { setReadTimeTarget(r); setReadTimeMin(secs ? String(Math.round((secs / 60) * 10) / 10) : ''); }}>
             {label} <Pencil className="ml-1 inline h-3 w-3" />
           </button>
@@ -682,7 +709,7 @@ export default function TopicDetailPage() {
           >
             <Eye className="h-4 w-4" /> View
           </button>
-          {canMaterialWrite && (
+          {canMaterialDownload && (
             <button
               type="button"
               onClick={() => svc.materials.download(r.id, r.originalFileName).catch((e) => toast.error(apiError(e)))}
@@ -691,7 +718,7 @@ export default function TopicDetailPage() {
               <Download className="h-4 w-4" /> Download
             </button>
           )}
-          {canMaterialWrite && (
+          {canMaterialEdit && (
             <button
               type="button"
               disabled={replaceMut.isPending && replaceTarget?.id === r.id}
@@ -703,7 +730,7 @@ export default function TopicDetailPage() {
             </button>
           )}
           {/* G5/H1: material delete is only allowed before the course is published. */}
-          {canMaterialWrite && String(t.status) !== 'PUBLISHED' && (
+          {canMaterialArchive && String(t.status) !== 'PUBLISHED' && (
             <button className="text-red-600 hover:text-red-700" onClick={() => setDeletingMaterial(r)} aria-label="Delete">
               <Trash2 className="h-4 w-4" />
             </button>
@@ -731,14 +758,14 @@ export default function TopicDetailPage() {
           <button className="inline-flex items-center gap-1 text-sm text-primary hover:underline" onClick={() => setViewingQuestion(r)}>
             <Eye className="h-3.5 w-3.5" /> View
           </button>
-          {canQuestionWrite && (
+          {canQuestionEdit && (
             <button className="inline-flex items-center gap-1 text-sm text-primary hover:underline" onClick={() => openEditQuestion(r)}>
               <Pencil className="h-3.5 w-3.5" /> Edit
             </button>
           )}
           {/* A question can be removed at any time. On a published course the removal is
               STAGED (published later under one e-signature); on a draft it applies now. */}
-          {canQuestionWrite && (
+          {canQuestionArchive && (
             <button
               className="inline-flex items-center gap-1 text-sm text-red-600 hover:underline"
               onClick={() => {
@@ -778,14 +805,14 @@ export default function TopicDetailPage() {
   const materialNameById = (mid?: string | null) => (mid ? allMaterials.find((m) => m.id === mid)?.originalFileName ?? null : null);
   const userName = (uid?: string | null) => {
     if (!uid) return '—';
-    const u = ((usersForNames?.data ?? []) as unknown as { id: string; fullName: string }[]).find((x) => x.id === uid);
+    const u = (peopleNames ?? []).find((x) => x.id === uid);
     return u ? u.fullName : uid;
   };
 
   return (
     <div>
       <button className="mb-3 inline-flex items-center gap-1 text-sm text-slate-500 hover:text-slate-700" onClick={() => navigate('/courses')}>
-        <ArrowLeft className="h-4 w-4" /> Back to topics
+        <ArrowLeft className="h-4 w-4" /> Back to courses
       </button>
 
       <PageHeader
@@ -794,6 +821,11 @@ export default function TopicDetailPage() {
         actions={
           canManage && (
             <>
+              {canClone && (
+                <Button variant="outline" onClick={() => setCloneOpen(true)}>
+                  <Copy className="h-4 w-4" /> Clone
+                </Button>
+              )}
               {canEdit && (
                 <Button variant="outline" onClick={openEditTopic}>
                   <Pencil className="h-4 w-4" /> Edit details
@@ -802,7 +834,7 @@ export default function TopicDetailPage() {
               {String(t.status) === 'PUBLISHED' ? (
                 <>
                   {/* CR-26: Unpublish returns the topic to Draft (editable) — it does NOT archive. */}
-                  {canEdit && (
+                  {canPublish && (
                     <Button variant="outline" onClick={() => setStatusChange('DRAFT')}>
                       Unpublish
                     </Button>
@@ -815,7 +847,7 @@ export default function TopicDetailPage() {
                 </>
               ) : (
                 <>
-                  {canEdit && String(t.status) !== 'ARCHIVED' && (
+                  {canPublish && String(t.status) !== 'ARCHIVED' && (
                     <Button variant="outline" onClick={() => setStatusChange('PUBLISHED')}>
                       Publish
                     </Button>
@@ -854,7 +886,7 @@ export default function TopicDetailPage() {
             {pendingRemovalQuestions.length > 0 && `${pendingRemovalQuestions.length} question(s) pending removal. `}
             These are <strong>not yet live</strong> — the published course is unchanged until you publish the changes.
           </span>
-          {canEdit && (
+          {canPublish && (
             <Button size="sm" onClick={() => setPublishDraftOpen(true)}>Publish changes</Button>
           )}
         </div>
@@ -901,25 +933,29 @@ export default function TopicDetailPage() {
         onChange={setTab}
       />
 
-      {tab === 'materials' && (
+      {tab === 'materials' && !canViewMaterials && (
+        <p className="mt-4 text-sm text-slate-500">You need the Material Library → View permission to see this course's materials.</p>
+      )}
+      {tab === 'materials' && canViewMaterials && (
         <div className="mt-4 space-y-6">
-          {canMaterialWrite && (
+          {canMaterialCreate && (
             <div className="flex flex-wrap items-center gap-3">
-              <FileUpload
+              {canMaterialCreate && <FileUpload
                 multiple
                 onSelect={(f) => { setUploadPct(0); uploadMut.mutate([f]); }}
                 onSelectMany={(files) => { setUploadPct(0); uploadMut.mutate(files); }}
                 label="Upload material(s)"
                 progress={uploadPct}
-              />
-              <Button variant="outline" onClick={() => { setSelectedLibraryIds([]); setLibraryOpen(true); }}>
+              />}
+              {/* Attaching from the library is Add / Upload Material (the /attach route needs Create). */}
+              {canMaterialCreate && <Button variant="outline" onClick={() => { setSelectedLibraryIds([]); setLibraryOpen(true); }}>
                 <Library className="h-4 w-4" /> Choose from Material Library
-              </Button>
+              </Button>}
             </div>
           )}
 
           {/* On a PUBLISHED topic, added/attached files are STAGED until published. */}
-          {canMaterialWrite && isPublished && (
+          {canMaterialCreate && isPublished && (
             <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
               This topic is published. New or attached files are held as <span className="font-medium">pending changes</span> and do not affect the live version. They go live only when you click <span className="font-medium">Publish changes</span> (top of the page).
             </div>
@@ -952,7 +988,7 @@ export default function TopicDetailPage() {
                       // Prefer the staged (pending) read time; fall back to the file's own value.
                       const secs = stagedReadTimes[r.id] ?? r.requiredViewSeconds ?? 0;
                       const label = secs > 0 ? `${Math.round((secs / 60) * 10) / 10} min` : '—';
-                      return canMaterialWrite ? (
+                      return canMaterialEdit ? (
                         <button type="button" className="text-primary hover:underline" onClick={() => { setReadTimeTarget(r); setReadTimeMin(secs ? String(Math.round((secs / 60) * 10) / 10) : ''); }}>
                           {label} <Pencil className="ml-1 inline h-3 w-3" />
                         </button>
@@ -966,7 +1002,7 @@ export default function TopicDetailPage() {
                     render: (r) => (
                       <div className="flex justify-end gap-2">
                         <button type="button" onClick={() => setViewingMaterial(r)} className="inline-flex items-center gap-1 text-sm text-primary hover:underline"><Eye className="h-4 w-4" /> View</button>
-                        {canMaterialWrite && (
+                        {canMaterialArchive && (
                           <button type="button" disabled={discardStagedMut.isPending} onClick={() => discardStagedMut.mutate(r.id)} className="inline-flex items-center gap-1 text-sm text-red-600 hover:underline"><X className="h-4 w-4" /> Discard</button>
                         )}
                       </div>
@@ -1000,7 +1036,7 @@ export default function TopicDetailPage() {
                     render: (r) => (
                       <div className="flex justify-end gap-2">
                         <button type="button" onClick={() => setViewingMaterial(r)} className="inline-flex items-center gap-1 text-sm text-primary hover:underline"><Eye className="h-4 w-4" /> View</button>
-                        {canMaterialWrite && <button type="button" onClick={() => svc.materials.download(r.id, r.originalFileName).catch((e) => toast.error(apiError(e)))} className="inline-flex items-center gap-1 text-sm text-primary hover:underline"><Download className="h-4 w-4" /> Download</button>}
+                        {canMaterialDownload && <button type="button" onClick={() => svc.materials.download(r.id, r.originalFileName).catch((e) => toast.error(apiError(e)))} className="inline-flex items-center gap-1 text-sm text-primary hover:underline"><Download className="h-4 w-4" /> Download</button>}
                       </div>
                     ),
                   },
@@ -1027,6 +1063,10 @@ export default function TopicDetailPage() {
 
       {tab === 'history' && (
         <div className="mt-4 space-y-3">
+          {canExportHistory && <div className="flex justify-end"><ExportMenu formats={['csv', 'excel', 'pdf']} onSelect={(format) => {
+            if (format === 'pdf') return void downloadDocumentPdf('version-history-export', { topicId: id });
+            void svc.tableExport('version-history', { topicId: id }, format === 'excel' ? 'xlsx' : 'csv').catch((e) => toast.error(apiError(e)));
+          }} /></div>}
           {histLoading && <PageLoader />}
           {!histLoading && ((history?.data ?? []) as VersionHistoryRow[]).length === 0 && (
             <Card><CardContent><p className="text-sm text-slate-500">No version history yet. A history entry is recorded when a file is replaced, attached, or the course is revised.</p></CardContent></Card>
@@ -1070,9 +1110,12 @@ export default function TopicDetailPage() {
         </div>
       )}
 
-      {tab === 'questions' && (
+      {tab === 'questions' && !canViewQuestions && (
+        <p className="mt-4 text-sm text-slate-500">You need the Question Bank → View permission to see this course's questions.</p>
+      )}
+      {tab === 'questions' && canViewQuestions && (
         <div className="mt-4">
-          {canQuestionWrite && (
+          {canQuestionCreate && (
             <div className="mb-4">
               <Button onClick={openNewQuestion}>
                 <Plus className="h-4 w-4" /> Add Question
@@ -1099,7 +1142,7 @@ export default function TopicDetailPage() {
                     header: '',
                     className: 'text-right',
                     render: (r) =>
-                      canQuestionWrite ? (
+                      canQuestionArchive ? (
                         <button type="button" disabled={discardQuestionMut.isPending} onClick={() => discardQuestionMut.mutate(r.id)} className="inline-flex items-center gap-1 text-sm text-red-600 hover:underline">
                           <X className="h-4 w-4" /> Discard
                         </button>
@@ -1363,6 +1406,10 @@ export default function TopicDetailPage() {
       </Dialog>
 
 
+      <CloneCourseDialog
+        course={cloneOpen && t ? { id: String(t.id), title: String(t.title), topicCode: t.topicCode as string } : null}
+        onClose={() => setCloneOpen(false)}
+      />
       {/* 4.3 / Step 3: publish / unpublish (archive) — controlled, e-signed */}
       <ESignatureModal
         open={!!statusChange}

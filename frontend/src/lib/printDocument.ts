@@ -27,6 +27,11 @@ export type PrintDocType =
   | 'job-description'
   | 'cv'
   | 'assessment-result'
+  | 'schedules' | 'ojt' | 'offline' | 'feedback' | 'announcements'
+  | 'schedules-export' | 'ojt-export' | 'offline-export' | 'attendance-export'
+  | 'feedback-export' | 'announcements-export' | 'version-history-export' | 'assessments-export'
+  | 'materials' | 'certificates' | 'master-data'
+  | 'materials-export' | 'certificates-export' | 'master-data-export'
   | 'job-description-export' | 'cv-export' | 'jd-template' | 'jd-template-export';
 
 type Params = Record<string, string | number | boolean | null | undefined>;

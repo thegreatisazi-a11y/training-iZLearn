@@ -1,5 +1,4 @@
-import type { PermissionMatrix, PermissionAction, PermissionVerb } from '@izlearn/shared';
-import { LEGACY_FALLBACK } from '@izlearn/shared';
+import type { PermissionMatrix } from '@izlearn/shared';
 
 /**
  * Union of multiple role permission matrices — access is granted if ANY role
@@ -21,21 +20,24 @@ export function mergePermissions(matrices: Array<PermissionMatrix | null | undef
 }
 
 /**
- * Check a permission. The granular verb is checked directly; if absent (e.g. an
- * older custom role saved under the 5-flag model), it falls back to its legacy
- * equivalent so access is preserved.
+ * Check one EXACT catalog action ("courseManagement", "approve"). Nothing else grants it:
+ * no fallback to the legacy read/write/approve flags and no inference from other actions.
+ *
+ * Permission catalog v2: the fallback used to let any "doing" toggle (which derives
+ * `write`) re-open a route whose own toggle was switched off — e.g. a Trainee holding
+ * `assessments:take` could unblock themselves. Every stored role now holds every catalog
+ * action explicitly (the release migration `permission_catalog_v2` back-fills older
+ * matrices), so an absent key simply means "not granted".
+ *
+ * Never pass a legacy key ('read' / 'write') — permissionGuards.test.ts fails the build
+ * if a route does.
  */
-export function hasPermission(perms: PermissionMatrix | undefined, module: string, action: PermissionAction): boolean {
+export function hasPermission(perms: PermissionMatrix | undefined, module: string, action: string): boolean {
   if (!perms) return false;
-  const m = (perms as Record<string, Record<string, boolean>>)[module];
-  if (!m) return false;
-  if (m[action] === true) return true;
-  // S6: an EXPLICIT false must restrict. Every role saved via Roles & Access Control (and
-  // every seeded role) stores each granular verb as true/false, so an explicit false means
-  // the admin turned it off — never silently fall back to the derived read/write flag (that
-  // was the "toggled off but still allowed" bug). Fall back ONLY when the verb is entirely
-  // ABSENT (a legacy role saved under the old 5-flag model that never had granular verbs).
-  if (m[action] === false) return false;
-  const fallback = LEGACY_FALLBACK[action as PermissionVerb];
-  return fallback ? m[fallback] === true : false;
+  return (perms as unknown as Record<string, Record<string, boolean> | undefined>)[module]?.[action] === true;
+}
+
+/** True when ANY of the listed actions on the module is granted. */
+export function hasAnyPermission(perms: PermissionMatrix | undefined, module: string, actions: string[]): boolean {
+  return actions.some((a) => hasPermission(perms, module, a));
 }

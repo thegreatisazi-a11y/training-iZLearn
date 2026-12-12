@@ -43,6 +43,21 @@ export const update = asyncHandler(async (req: Request, res: Response) => {
   sendSuccess(res, role, 'Role updated');
 });
 
+export const saveDefault = asyncHandler(async (req: Request, res: Response) => {
+  sendSuccess(res, await svc.saveRoleDefault(req.params.id, req), 'Current permissions saved as this role’s default');
+});
+
+export const restoreDefault = asyncHandler(async (req: Request, res: Response) => {
+  const r = await svc.restoreRoleDefault(req.params.id, req);
+  sendSuccess(
+    res,
+    r,
+    r.unchanged
+      ? 'Permissions already match the default'
+      : `Permissions restored to the ${r.restoredFrom === 'saved' ? 'saved' : 'factory'} default`,
+  );
+});
+
 export const remove = asyncHandler(async (req: Request, res: Response) => {
   const role = await svc.deactivateRole(req.params.id, req);
   sendSuccess(res, role, 'Role deactivated');

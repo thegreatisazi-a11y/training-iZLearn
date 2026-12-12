@@ -7,7 +7,8 @@ import { AppError } from '../utils/response';
 import { auditContext } from '../utils/auditContext';
 import { auditedTransaction } from '../middlewares/auditTrail.middleware';
 import { hasPermission } from '../utils/permissions';
-import { isOrgWideUserManager, directReportIds } from '../utils/accessScope';
+import { hasOrgWideScope, directReportIds } from '../utils/accessScope';
+import { assertInTeamScope } from '../utils/dataScope';
 import { signFromRequest } from './eSignature.service';
 import { notifyJdDecision } from './notification.service';
 import { JD_ACK_SENTENCE, JD_WORKFLOW_LABELS, jdWorkflowStatus, updateJDTemplateSchema } from '@izlearn/shared';
@@ -122,10 +123,10 @@ export async function listJDs(
     isDeleted: false,
     ...(searchOr ? { OR: searchOr } : {}),
   };
-  // Item 9 (permission-driven, no role names): an org-wide user manager sees every JD;
-  // anyone else is limited to their direct reports' JDs. A new custom role scopes from
-  // its granted permissions alone.
-  if (requester && !isOrgWideUserManager(requester.permissions as PermissionMatrix)) {
+  // Item 9 (permission-driven, no role names): "View All JDs" (jobDescription:view_all)
+  // sees every JD; anyone else is limited to their direct reports' JDs. (Org-wide used to
+  // be inferred from holding Users edit/approve/reset_password.)
+  if (requester && !hasOrgWideScope(requester.permissions as PermissionMatrix, 'jobDescription')) {
     let allowed = await directReportIds(requester.id);
     // Honour an explicit ?userId filter only when it targets a direct report.
     if (q.userId) allowed = allowed.includes(q.userId) ? [q.userId] : [];
@@ -160,7 +161,14 @@ export async function getJD(id: string) {
   return jd;
 }
 
-export async function createJD(input: CreateJDInput, createdBy: string) {
+/**
+ * Create a JD directly (no template). Assigning a JD is a signed act within the
+ * requester's JD scope — the same rules as assigning from a template. This route used to
+ * have neither a scope check nor a signature.
+ */
+export async function createJD(input: CreateJDInput, createdBy: string, req: Request) {
+  await assertCanAssignToUser(input.userId, req);
+  await signFromRequest(req, 'JobDescription', 'new', 'Approved');
   return prisma.jobDescription.create({
     data: {
       userId: input.userId,
@@ -256,18 +264,15 @@ type JdRequester = { id: string; permissions?: Record<string, Record<string, boo
 
 /**
  * Authorise viewing another user's JD records (permission-driven, no role names):
- * always your own; org-wide user managers see anyone; everyone else only their DIRECT
- * reports. Used by the single-JD read, the history endpoint and the team JD view so they
- * all enforce the SAME scope (JD-3 / JD-4).
+ * always your own; with "View All JDs" anyone; with "View Team JDs" only your DIRECT
+ * reports; otherwise nobody else. Used by the single-JD read, the history endpoint, the
+ * team JD view and printing, so they all enforce the SAME scope (JD-3 / JD-4).
  */
 async function assertCanViewUserJDs(targetUserId: string, requester: JdRequester) {
   if (targetUserId === requester.id) return;
-  if (isOrgWideUserManager(requester.permissions as PermissionMatrix)) return;
-  const target = await prisma.user.findFirst({ where: { id: targetUserId, isDeleted: false }, select: { supervisorId: true } });
+  const target = await prisma.user.findFirst({ where: { id: targetUserId, isDeleted: false }, select: { id: true } });
   if (!target) throw AppError.notFound('User not found');
-  if (target.supervisorId !== requester.id) {
-    throw AppError.forbidden('You may only view your own JD or the JDs of your direct reports.');
-  }
+  await assertInTeamScope(requester, 'jobDescription', targetUserId, 'view', 'This employee is outside your Job Descriptions scope.');
 }
 
 export async function getUserJDsForViewer(targetUserId: string, requester: JdRequester) {
@@ -305,13 +310,10 @@ export async function getEmployeeJDHistoryForViewer(targetUserId: string, reques
   return getEmployeeJDHistory(targetUserId);
 }
 
-/** JD-5: authorise assigning a JD to a user — org-wide managers, or the user's direct supervisor. */
+/** JD-5: authorise assigning a JD to a user — within the requester's JD scope (View All JDs → anyone; otherwise direct reports). */
 async function assertCanAssignToUser(targetUserId: string, req: Request) {
-  if (isOrgWideUserManager(req.user!.permissions as PermissionMatrix)) return;
-  const target = await prisma.user.findFirst({ where: { id: targetUserId, isDeleted: false }, select: { supervisorId: true } });
-  if (!target || target.supervisorId !== req.user!.id) {
-    throw AppError.forbidden('You may only assign Job Descriptions to your direct reports.');
-  }
+  if (!hasPermission(req.user!.permissions, 'jobDescription', 'assign')) throw AppError.forbidden('Assign JD permission is required.');
+  await assertInTeamScope(req.user!, 'jobDescription', targetUserId, 'view', 'You may only assign Job Descriptions within your Job Descriptions scope.');
 }
 
 /**
@@ -522,7 +524,7 @@ async function propagateTemplateUpdate(
   template: { id: string; functionalRoleId: string | null; departmentId: string | null; title: string; content: string },
   req: Request,
 ) {
-  const scope = isOrgWideUserManager(req.user!.permissions as PermissionMatrix) ? {} : { userId: { in: await directReportIds(req.user!.id) } };
+  const scope = hasOrgWideScope(req.user!.permissions as PermissionMatrix, 'jobDescription') ? {} : { userId: { in: await directReportIds(req.user!.id) } };
   const candidates = await prisma.jobDescription.findMany({ where: {
     isDeleted: false, status: { in: ['APPROVED', 'REJECTED'] }, sourceTemplateId: template.id, ...scope,
   } });

@@ -1,6 +1,17 @@
 import type { PrismaClient, Prisma } from '@prisma/client';
-import { deriveLegacyFlags, type PermissionMatrix } from '@izlearn/shared';
-import { hasPermission } from '../src/utils/permissions';
+import { deriveLegacyFlags } from '@izlearn/shared';
+
+/**
+ * The access check AS IT WAS when this migration was written: an exact key, or the
+ * legacy flag it derived from (view ← read; create/edit/assign ← write). hasPermission()
+ * no longer falls back (permission catalog v2), but this historical step must keep
+ * producing the result it always did — it is frozen, not re-interpreted.
+ */
+const LEGACY_SOURCE: Record<string, string> = { view: 'read', create: 'write', edit: 'write', assign: 'write', print: 'print', export: 'export' };
+function heldAtTheTime(perms: Record<string, Record<string, boolean>>, action: string): boolean {
+  const jd = perms.jobDescription ?? {};
+  return jd[action] === true || jd[LEGACY_SOURCE[action]] === true;
+}
 import { normalizeRoleName } from '../src/utils/roleIdentity';
 
 /** Preserve existing management rights while retiring the old approval/own-response switches. */
@@ -15,7 +26,7 @@ export async function migrateJdWorkflowPermissions(prisma: PrismaClient): Promis
       const before = permissions.jobDescription;
       const flags: Record<string, boolean> = {};
       for (const action of ['view', 'create', 'edit', 'assign', 'print', 'export'] as const) {
-        flags[action] = hasPermission(permissions as unknown as PermissionMatrix, 'jobDescription', action);
+        flags[action] = heldAtTheTime(permissions, action);
       }
       // Personal My JD remains available without management-module access.
       if (!role.isSystem && normalizeRoleName(role.roleName) === normalizeRoleName('Trainee') && !flags.create && !flags.edit && !flags.assign) flags.view = false;
