@@ -109,7 +109,7 @@ service (built from `backend/Dockerfile`) and a Redis instance.
 
 A service created manually may use the native Node runtime, which has neither of the two binaries
 the Docker image installs. If keeping that runtime, apply the following configuration. The repo's
-`.node-version` selects Node 22 for this service.
+`.node-version` selects Node 26 for this service.
 
 **Headless Chrome — needed for PDF export (audit trail, reports), certificate generation and the
 certificate-template preview.** Puppeteer caches Chrome in the home directory by default

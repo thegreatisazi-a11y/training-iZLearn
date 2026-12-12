@@ -2,7 +2,7 @@
 # MongoDB Database Tools (mongodump/mongorestore) for backups, and headless
 # LibreOffice for converting Office documents to PDF in the locked material viewer.
 # Build context is the repo root.
-FROM node:22-bookworm-slim
+FROM node:26-bookworm-slim
 
 # Set Puppeteer config before apt so Chromium isn't re-downloaded by npm install
 ENV PUPPETEER_SKIP_DOWNLOAD=true \

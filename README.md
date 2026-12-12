@@ -18,7 +18,7 @@ Monorepo (npm workspaces):
 
 ```
 training-iZLearn/
-├── backend/     Node 20 + Express + TypeScript + Prisma (MongoDB) + Bull (Redis, optional locally)
+├── backend/     Node 26 + Express + TypeScript + Prisma (MongoDB) + Bull (Redis, optional locally)
 ├── frontend/    React 18 + TypeScript + Vite + Tailwind + Zustand + React Query
 ├── shared/      Zod schemas shared by FE & BE (single source of validation truth)
 ├── docker-compose.yml
@@ -45,7 +45,7 @@ training-iZLearn/
 
 ## Prerequisites
 
-- **Node.js 20+** (works on 22) and **npm**.
+- **Node.js 26** (LTS) and **npm**. The version is pinned in `.node-version` and `engines`.
 - A **MongoDB** connection string — either a MongoDB Atlas cluster or a local replica set.
 - *(Optional)* **Docker**, only if you want Redis for the background jobs.
 

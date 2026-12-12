@@ -1,6 +1,6 @@
 # izLearn frontend image — builds the Vite app and serves it with nginx.
 # Build context is the repo root (so the @izlearn/shared workspace is available).
-FROM node:22-bookworm-slim AS build
+FROM node:26-bookworm-slim AS build
 ENV PUPPETEER_SKIP_DOWNLOAD=true
 WORKDIR /app
 COPY . .

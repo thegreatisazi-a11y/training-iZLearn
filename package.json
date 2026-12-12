@@ -40,7 +40,7 @@
     }
   },
   "engines": {
-    "node": "22.x"
+    "node": "26.x"
   },
   "dependencies": {
     "body-parser": "^1.20.9",
