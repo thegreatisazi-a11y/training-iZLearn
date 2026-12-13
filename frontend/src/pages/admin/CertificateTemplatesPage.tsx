@@ -1,12 +1,16 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Copy, Star, FileText, Trash2 } from 'lucide-react';
+import { Plus, Copy, Star, FileText, Trash2, Upload } from 'lucide-react';
 import {
   certificateType as certTypeEnum,
   renderCertificateTemplateHtml,
   SAMPLE_CERT_DATA,
   CERT_PLACEHOLDERS,
   FONT_FAMILIES,
+  SIGNATURE_IMAGE_MAX_BYTES,
+  MAX_SIGNATORIES,
+  templateSignatories,
+  type Signatory,
   type CertificateTemplateInput,
 } from '@izlearn/shared';
 import { PageHeader } from '@/components/common/PageHeader';
@@ -63,10 +67,15 @@ const EMPTY_FORM: CertificateTemplateInput = {
   bodyFontSize: 18,
   footerFontSize: 12,
   signatoryFontSize: 13,
+  // A new template starts with no signatories; "Add signatory" adds them. The two fixed
+  // signatory columns are sent blank so the list is the only source once saved.
+  signatories: [],
   signatory1Name: '',
   signatory1Title: '',
+  signatory1SignatureImagePath: '',
   signatory2Name: '',
   signatory2Title: '',
+  signatory2SignatureImagePath: '',
   showBorder: true,
   borderColor: '#0f766e',
   borderWidth: 6,
@@ -94,6 +103,37 @@ function LivePreview({ form }: { form: Partial<CertificateTemplateInput> }) {
         style={{ width: pageW, height: pageH, border: 0, transform: `scale(${scale})`, transformOrigin: 'top left' }}
       />
     </div>
+  );
+}
+
+/**
+ * A signatory's signature image (PNG or JPEG, at most 500 KB), kept in the template and
+ * printed above the signatory's name. A transparent PNG looks best.
+ */
+function SignatureImageInput({ label, value, onChange }: { label: string; value?: string | null; onChange: (v: string) => void }) {
+  function pick(file: File | undefined) {
+    if (!file) return;
+    if (!['image/png', 'image/jpeg'].includes(file.type)) return toast.error('Choose a PNG or JPEG image.');
+    if (file.size > SIGNATURE_IMAGE_MAX_BYTES) return toast.error('The signature image must be at most 500 KB.');
+    const reader = new FileReader();
+    reader.onload = () => onChange(String(reader.result));
+    reader.readAsDataURL(file);
+  }
+  return (
+    <Field label={label}>
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="flex h-14 w-40 items-center justify-center rounded-md border border-dashed border-slate-300 bg-white px-2">
+          {value ? <img src={value} alt={label} className="max-h-12 max-w-full" /> : <span className="text-xs text-slate-400">No signature</span>}
+        </div>
+        <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-300 px-3 py-1.5 text-sm hover:bg-slate-50">
+          <Upload className="h-4 w-4" /> {value ? 'Replace' : 'Upload'}
+          {/* display:none, not sr-only: see LogoField in SystemConfigPage. */}
+          <input type="file" accept="image/png,image/jpeg" className="hidden" onChange={(e) => { pick(e.target.files?.[0]); e.target.value = ''; }} />
+        </label>
+        {value && <Button size="sm" variant="outline" type="button" onClick={() => onChange('')}>Remove</Button>}
+      </div>
+      <p className="mt-1 text-xs text-slate-500">PNG or JPEG, up to 500 KB. A transparent PNG prints best.</p>
+    </Field>
   );
 }
 
@@ -169,6 +209,11 @@ function TemplateForm({
   function set<K extends keyof CertificateTemplateInput>(key: K, val: CertificateTemplateInput[K]) {
     onChange({ ...form, [key]: val });
   }
+
+  const signatories: Signatory[] = form.signatories ?? [];
+  const setSignatories = (list: Signatory[]) => set('signatories', list);
+  const updateSignatory = (i: number, patch: Partial<Signatory>) =>
+    setSignatories(signatories.map((s, j) => (j === i ? { ...s, ...patch } : s)));
 
   function insertInto(field: keyof CertificateTemplateInput, token: string) {
     const cur = (form[field] as string) ?? '';
@@ -278,20 +323,41 @@ function TemplateForm({
           <span className="iz-label">Signatories</span>
           <SizeInput value={form.signatoryFontSize} onChange={(v) => set('signatoryFontSize', v)} min={6} max={72} />
         </div>
-        <div className="grid grid-cols-2 gap-4">
-          <Field label="Signatory 1 Name">
-            <Input value={form.signatory1Name ?? ''} onChange={(e) => set('signatory1Name', e.target.value)} />
-          </Field>
-          <Field label="Signatory 1 Title">
-            <Input value={form.signatory1Title ?? ''} onChange={(e) => set('signatory1Title', e.target.value)} />
-          </Field>
-          <Field label="Signatory 2 Name">
-            <Input value={form.signatory2Name ?? ''} onChange={(e) => set('signatory2Name', e.target.value)} />
-          </Field>
-          <Field label="Signatory 2 Title">
-            <Input value={form.signatory2Title ?? ''} onChange={(e) => set('signatory2Title', e.target.value)} />
-          </Field>
+        {signatories.length === 0 && (
+          <p className="rounded-md border border-dashed border-slate-300 px-3 py-2 text-sm text-slate-500">
+            No signatories. The certificate prints without a signature line.
+          </p>
+        )}
+        <div className="space-y-3">
+          {signatories.map((s, i) => (
+            <div key={i} className="rounded-md border border-slate-200 p-3">
+              <div className="mb-2 flex items-center justify-between">
+                <span className="text-sm font-medium text-slate-700">Signatory {i + 1}</span>
+                <Button size="sm" variant="outline" type="button" className="text-red-600 hover:text-red-700"
+                  title={`Remove signatory ${i + 1}`} onClick={() => setSignatories(signatories.filter((_, j) => j !== i))}>
+                  <Trash2 className="h-4 w-4" /> Remove
+                </Button>
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                <Field label="Name">
+                  <Input aria-label={`Signatory ${i + 1} name`} value={s.name ?? ''} onChange={(e) => updateSignatory(i, { name: e.target.value })} />
+                </Field>
+                <Field label="Title">
+                  <Input aria-label={`Signatory ${i + 1} title`} value={s.title ?? ''} onChange={(e) => updateSignatory(i, { title: e.target.value })} />
+                </Field>
+                <div className="col-span-2">
+                  <SignatureImageInput label="Signature" value={s.signatureImagePath} onChange={(v) => updateSignatory(i, { signatureImagePath: v })} />
+                </div>
+              </div>
+            </div>
+          ))}
         </div>
+        <Button size="sm" variant="outline" type="button" className="mt-3" disabled={signatories.length >= MAX_SIGNATORIES}
+          title={signatories.length >= MAX_SIGNATORIES ? `At most ${MAX_SIGNATORIES} signatories fit on a certificate.` : undefined}
+          onClick={() => setSignatories([...signatories, { name: '', title: '', signatureImagePath: '' }])}>
+          <Plus className="h-4 w-4" /> Add signatory
+        </Button>
+        {signatories.length >= MAX_SIGNATORIES && <p className="mt-1 text-xs text-slate-500">At most {MAX_SIGNATORIES} signatories fit on a certificate.</p>}
       </div>
 
       <div className="grid grid-cols-2 gap-4">
@@ -396,7 +462,17 @@ export default function CertificateTemplatesPage() {
   async function openEdit(row: TemplateRow) {
     try {
       const full = await svc.certificateTemplates.get(row.id);
-      setEditForm({ ...EMPTY_FORM, ...(full as CertificateTemplateInput) });
+      // Empty columns come back as null, which the form (and the update schema) treat as
+      // absent: keep the form's own blank instead.
+      const stored = Object.fromEntries(Object.entries(full as Record<string, unknown>).filter(([, v]) => v !== null));
+      // An older template's two fixed signatories become the first entries of the list.
+      setEditForm({
+        ...EMPTY_FORM,
+        ...(stored as CertificateTemplateInput),
+        signatories: templateSignatories(stored),
+        signatory1Name: '', signatory1Title: '', signatory1SignatureImagePath: '',
+        signatory2Name: '', signatory2Title: '', signatory2SignatureImagePath: '',
+      });
       setEditTemplate(row);
     } catch (e) {
       toast.error(apiError(e));

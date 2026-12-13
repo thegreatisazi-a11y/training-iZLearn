@@ -18,7 +18,7 @@ import { Badge } from '@/components/ui/badge';
 import { useAuthStore } from '@/store/authStore';
 import { toast } from '@/store/uiStore';
 import { apiError } from '@/lib/axios';
-import { todayInput } from '@/lib/format';
+import { todayInput, personLabel } from '@/lib/format';
 import { printDocument, downloadDocumentPdf } from '@/lib/printDocument';
 import { downloadCsv } from '@/lib/csv';
 import { svc } from '@/services';
@@ -91,6 +91,7 @@ export default function TopicsPage() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const can = useAuthStore((s) => s.hasPermission);
+  const defaultQuestionCount = useAuthStore((s) => s.settings.defaultQuestionCount);
   const canCreate = can('courseManagement', 'create');
   const canEdit = can('courseManagement', 'edit');
   const canArchive = can('courseManagement', 'archive');
@@ -130,7 +131,7 @@ export default function TopicsPage() {
     return codes.filter(Boolean).map((c) => typeLabelMap.get(c) ?? c.replace(/_/g, ' ')).join(', ');
   };
 
-  const signatoryOptions = (courseLookups.data?.signatories ?? []).map((u) => ({ value: u.id, label: `${u.fullName} (${u.employeeId})` }));
+  const signatoryOptions = (courseLookups.data?.signatories ?? []).map((u) => ({ value: u.id, label: `${personLabel(u.fullName, u.employeeId)}` }));
 
   // Item 3: a signatory signs on or before today (never a future date); a course due
   // date is a deadline, so it must not already have passed. Enforced on the inputs
@@ -481,7 +482,7 @@ export default function TopicsPage() {
               value={form.questionLimit}
               disabled={!form.requiresAssessment}
               onChange={(e) => setForm({ ...form, questionLimit: e.target.value })}
-              placeholder="default"
+              placeholder={`default (${defaultQuestionCount})`}
             />
           </Field>
         </div>

@@ -88,7 +88,7 @@ async function loadNameMaps(timezone?: string): Promise<NameMaps> {
     prisma.designationMaster.findMany({ select: { id: true, displayName: true } }),
   ]);
   return {
-    user: new Map(users.map((u) => [u.id, `${u.fullName} (${u.employeeId})`])),
+    user: new Map(users.map((u) => [u.id, u.employeeId ? `${u.fullName} (${u.employeeId})` : u.fullName])),
     dept: new Map(depts.map((d) => [d.id, d.name])),
     loc: new Map(locs.map((l) => [l.id, l.name])),
     role: new Map(roles.map((r) => [r.id, r.roleName])),

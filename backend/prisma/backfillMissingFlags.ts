@@ -15,8 +15,12 @@ import type { PrismaClient, Prisma } from '@prisma/client';
  * counted and reported so it can be reviewed, because setting it could resurface
  * superseded material.
  *
- * Idempotent (matches only missing fields), so it runs on every release. Each field that
- * changed gets one SYSTEM audit row listing the affected record ids.
+ * Idempotent (matches only missing fields), so it runs on every release.
+ *
+ * Each batch of records is updated and audited in ONE transaction: the SYSTEM audit row
+ * listing the record ids commits together with the change, or neither does. Writing the
+ * audit separately could leave changed records with no audit entry — and a rerun would
+ * not repair it, because the records no longer match "field is missing".
  */
 export const BACKFILL_FALSE_FLAGS: Record<string, string[]> = {
   Question: ['isStaged', 'pendingRemoval', 'isMandatory', 'isDeleted'],
@@ -28,6 +32,10 @@ export const REPORT_ONLY_TRUE_FLAGS: Record<string, string[]> = {
 };
 
 interface FindResult { cursor?: { firstBatch?: { _id: string }[] } }
+
+/** Records changed (and audited) per transaction; keeps each audit row and transaction small. */
+export const BACKFILL_BATCH_SIZE = 500;
+const MODEL: Record<string, 'question' | 'trainingMaterial'> = { Question: 'question', TrainingMaterial: 'trainingMaterial' };
 
 async function idsMissing(prisma: PrismaClient, collection: string, field: string): Promise<string[]> {
   const res = (await prisma.$runCommandRaw({
@@ -44,16 +52,21 @@ export async function backfillMissingFlags(prisma: PrismaClient): Promise<void> 
     for (const field of fields) {
       const ids = await idsMissing(prisma, collection, field);
       if (!ids.length) continue;
-      await prisma.$runCommandRaw({
-        update: collection,
-        updates: [{ q: { [field]: { $exists: false } }, u: { $set: { [field]: false } }, multi: true }],
-      });
-      await prisma.auditTrail.create({ data: {
-        userId: 'SYSTEM', userFullName: 'System', action: 'UPDATE', entityType: collection, entityId: null,
-        oldValue: { field, value: null, recordIds: ids } as Prisma.InputJsonValue,
-        newValue: { field, value: false, count: ids.length } as Prisma.InputJsonValue,
-        reasonForChange: `Release back-fill: ${field} was missing on records created before the field existed; set to its schema default (false) so they match queries again`,
-      } });
+      for (let i = 0; i < ids.length; i += BACKFILL_BATCH_SIZE) {
+        const batch = ids.slice(i, i + BACKFILL_BATCH_SIZE);
+        await prisma.$transaction(async (tx) => {
+          const delegate = tx[MODEL[collection]] as unknown as {
+            updateMany: (a: { where: { id: { in: string[] } }; data: Record<string, boolean> }) => Promise<{ count: number }>;
+          };
+          await delegate.updateMany({ where: { id: { in: batch } }, data: { [field]: false } });
+          await tx.auditTrail.create({ data: {
+            userId: 'SYSTEM', userFullName: 'System', action: 'UPDATE', entityType: collection, entityId: null,
+            oldValue: { field, value: null, recordIds: batch } as Prisma.InputJsonValue,
+            newValue: { field, value: false, count: batch.length } as Prisma.InputJsonValue,
+            reasonForChange: `Release back-fill: ${field} was missing on records created before the field existed; set to its schema default (false) so they match queries again`,
+          } });
+        });
+      }
       console.log(`   ✓ ${collection}.${field}: set the missing value to false on ${ids.length} record(s)`);
     }
   }

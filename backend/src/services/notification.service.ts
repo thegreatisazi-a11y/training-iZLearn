@@ -51,6 +51,36 @@ async function usersWithPermission(module: string, action: string): Promise<Reci
   return users.filter((u) => u.email).map((u) => ({ id: u.id, fullName: u.fullName, email: u.email as string }));
 }
 
+/**
+ * Everyone who could act on a blocked assessment for this learner — the same rule as
+ * unblockAssignment: a role granting Assessments → "Unblock / Grant retake" (`approve`)
+ * whose scope reaches the learner (`view_all`, or `view_others` when the learner is their
+ * direct report), and never the learner themselves. Checked per role, because a user acts
+ * through one active role at a time.
+ */
+export async function assessmentUnblockers(traineeId: string): Promise<Recipient[]> {
+  const trainee = await prisma.user.findFirst({ where: { id: traineeId }, select: { supervisorId: true } });
+  const roles = await prisma.role.findMany({ where: { isActive: true, isDeleted: false } });
+  const orgWide: string[] = [];
+  const directReportsOnly: string[] = [];
+  for (const r of roles) {
+    const m = (r.permissions as Record<string, Record<string, boolean>> | null)?.assessments;
+    if (m?.approve !== true) continue;
+    if (m.view_all === true) orgWide.push(r.id);
+    else if (m.view_others === true) directReportsOnly.push(r.id);
+  }
+  if (!orgWide.length && !directReportsOnly.length) return [];
+  const userRoles = await prisma.userRole.findMany({ where: { roleId: { in: [...orgWide, ...directReportsOnly] }, isActive: true } });
+  const ids = new Set<string>();
+  for (const ur of userRoles) {
+    if (ur.userId === traineeId) continue;
+    if (orgWide.includes(ur.roleId) || (trainee?.supervisorId && ur.userId === trainee.supervisorId)) ids.add(ur.userId);
+  }
+  if (!ids.size) return [];
+  const users = await prisma.user.findMany({ where: { id: { in: [...ids] }, isActive: true, isDeleted: false } });
+  return users.filter((u) => u.email).map((u) => ({ id: u.id, fullName: u.fullName, email: u.email as string }));
+}
+
 async function departmentHeads(departmentId: string): Promise<Recipient[]> {
   const all = await usersWithPermission('jobDescription', 'assign');
   if (!all.length || !departmentId) return all;
@@ -171,7 +201,8 @@ export async function notifyAssessmentBlocked(userId: string, topicId: string) {
   const t = await topicInfo(topicId);
   const trainee = await userRecipient(userId);
   await send('assessmentBlocked', trainee, { topicTitle: t.title });
-  for (const r of await usersWithPermission('scheduling', 'assign')) {
+  // Only people who can actually unblock this learner (Scheduling → Assign holders cannot).
+  for (const r of await assessmentUnblockers(userId)) {
     await send('assessmentBlocked', r, { topicTitle: t.title, userName: trainee?.fullName });
   }
 }

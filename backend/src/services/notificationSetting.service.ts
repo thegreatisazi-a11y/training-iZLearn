@@ -1,6 +1,7 @@
 import { prisma } from '../config/prisma';
 import { NOTIFICATION_CATALOG, type UpdateNotificationSettingInput } from '@izlearn/shared';
 import { renderEmail } from '../utils/emailTemplates';
+import { AppError } from '../utils/response';
 
 /**
  * Module 10: per-notification settings (enable/disable + subject/body overrides).
@@ -44,6 +45,24 @@ export async function listSettings(): Promise<ResolvedNotificationSetting[]> {
       updatedAt: row?.updatedAt ?? null,
     };
   });
+}
+
+/**
+ * Refuse a template that uses a placeholder this email does not have. Unknown placeholders
+ * used to be replaced with nothing at send time, so a typo ({{username}} for
+ * {{userName}}) silently sent emails with a blank where the name should be.
+ */
+export function assertTemplateVariables(emailType: string, input: UpdateNotificationSettingInput): void {
+  const def = NOTIFICATION_CATALOG.find((d) => d.type === emailType);
+  if (!def) throw AppError.badRequest('Unknown notification type.');
+  const allowed = new Set([...def.variables, 'orgName', 'userName']) // the sender always fills these two;
+  for (const [field, text] of [['Subject', input.subject], ['Body', input.bodyHtml]] as const) {
+    for (const m of (text ?? '').matchAll(/\{\{\s*([^}]*?)\s*\}\}/g)) {
+      if (!allowed.has(m[1])) {
+        throw AppError.badRequest(`${field}: {{${m[1]}}} is not available in this email. Use one of: ${[...allowed].map((v) => `{{${v}}}`).join(', ')}.`);
+      }
+    }
+  }
 }
 
 /** Upsert one notification's settings. */

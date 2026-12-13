@@ -44,6 +44,16 @@ export function storageDriver(): StorageDriver {
 }
 const driver = storageDriver;
 
+/**
+ * The largest file the active storage can keep, or null when only the upload limit applies.
+ * MongoDB storage keeps a file in one document (15 MB); disk and R2 have no practical cap.
+ * Checked when a resumable upload starts, so a multi-GB video is refused before its bytes
+ * are sent rather than at the final save.
+ */
+export function storageMaxFileBytes(): number | null {
+  return driver() === 'mongo' ? MONGO_MAX_BYTES : null;
+}
+
 export function isR2(): boolean {
   return env.r2.enabled;
 }

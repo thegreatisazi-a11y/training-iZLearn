@@ -2,14 +2,15 @@ import express from 'express';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
 import { prisma } from '../config/prisma';
-import { authenticate, buildAuthUser } from '../middlewares/auth.middleware';
+import { authenticate, authenticateForPasswordChange, authenticateSelf, buildAuthUser } from '../middlewares/auth.middleware';
+import { me } from '../controllers/auth.controller';
+import { passwordChangeReason } from '../services/passwordExpiry.service';
 import { requirePermission } from '../middlewares/rbac.middleware';
 import { errorHandler } from '../middlewares/errorHandler.middleware';
 import { login, refresh, switchRole } from '../services/auth.service';
 import * as sessions from '../services/session.service';
 import { comparePassword } from '../utils/passwordUtils';
 import { verifyAccessToken, signAccessToken } from '../utils/jwtUtils';
-import { isLocked } from '../config/redis';
 import { auditContext } from '../utils/auditContext';
 import { recordEvent } from '../services/auditTrail.service';
 import { authenticateVideoPlayback } from '../middlewares/videoPlayback.middleware';
@@ -21,10 +22,11 @@ jest.mock('../config/prisma', () => ({ prisma: {
   userSession: { findFirst: jest.fn(), updateMany: jest.fn() },
   auditTrail: { create: jest.fn() }, $transaction: jest.fn(),
 } }));
-jest.mock('../config/redis', () => ({ isLocked: jest.fn(), clearLock: jest.fn(), setLocked: jest.fn() }));
 jest.mock('../utils/passwordUtils', () => ({ comparePassword: jest.fn() }));
 jest.mock('../utils/jwtUtils', () => ({ signAccessToken: jest.fn((_u, _s, role) => `access-${role?.roleContext}`), verifyAccessToken: jest.fn(), verifyRefreshToken: jest.fn(() => ({ sub: 'user', sid: 'session' })) }));
-jest.mock('../services/session.service', () => ({ createSession: jest.fn(), getActiveSessions: jest.fn(), invalidateSession: jest.fn(), terminatePreviousSessions: jest.fn(), isSessionActive: jest.fn() }));
+jest.mock('../services/session.service', () => ({ createSession: jest.fn(), getActiveSessions: jest.fn(), invalidateSession: jest.fn(), terminatePreviousSessions: jest.fn(), isSessionActive: jest.fn(),
+  checkSessionActivity: jest.fn(async () => 'active'), isSessionLocked: jest.fn(async () => false), setSessionLocked: jest.fn() }));
+jest.mock('../services/passwordExpiry.service', () => ({ passwordChangeReason: jest.fn(async () => null) }));
 jest.mock('../services/systemConfig.service', () => ({ getAuthPolicy: jest.fn(async () => ({ maxFailedAttempts: 5, lockoutMinutes: 30 })) }));
 jest.mock('../services/ldap.service', () => ({ isEnabled: jest.fn(async () => false) }));
 jest.mock('../services/notification.service', () => ({ notifySessionTerminated: jest.fn() }));
@@ -40,6 +42,8 @@ app.use((_req, _res, next) => auditContext.run({ actor: { userId: 'ANONYMOUS', u
 app.get('/course', authenticate, requirePermission('courseManagement', 'create'), (_req, res) => res.json({ ok: true }));
 app.get('/principal', authenticate, (req, res) => res.json({ ...req.user, auditActor: auditContext.getStore()?.actor }));
 app.get('/video/:id', authenticateVideoPlayback, (_req, res) => res.json({ ok: true }));
+app.get('/me', authenticateForPasswordChange, (req, res) => res.json(req.user));
+app.get('/auth/me', authenticateSelf, me);
 app.use(errorHandler);
 const startSession = (roleId = 'trainer') => { live = { userId: 'user', sessionId: 'session', isActive: true, activeRoleId: roleId, roleContext: 'initial-context', expiresAt: new Date(Date.now() + 3600000) }; };
 
@@ -61,7 +65,8 @@ beforeEach(() => {
   });
   db.$transaction.mockImplementation(async (work: any) => work(db));
   jest.mocked(comparePassword).mockResolvedValue(true);
-  jest.mocked(isLocked).mockResolvedValue(false);
+  jest.mocked(sessions.checkSessionActivity).mockResolvedValue('active');
+  jest.mocked(sessions.isSessionLocked).mockResolvedValue(false);
   jest.mocked(sessions.getActiveSessions).mockImplementation(async () => live ? [{ sessionId: 'session', deviceInfo: 'browser' }] as any : []);
   jest.mocked(sessions.isSessionActive).mockImplementation(async () => !!live?.isActive);
   jest.mocked(sessions.createSession).mockImplementation(async (_userId, _device, _ip, roleId) => { startSession(roleId); return { sessionId: 'session', refreshToken: 'refresh' }; });
@@ -107,6 +112,34 @@ it('uses only the active role permissions and does not inherit the assigned syst
   expect((await request(app).get('/course').set('Authorization', 'Bearer access')).status).toBe(403);
 });
 
+it('refuses everything but the change-password calls while a password has expired (server-side, not just a redirect)', async () => {
+  startSession();
+  jest.mocked(passwordChangeReason).mockResolvedValue('expired');
+  const course = await request(app).get('/course').set('Authorization', 'Bearer access');
+  expect(course.status).toBe(403);
+  expect(course.body.error.code).toBe('PASSWORD_CHANGE_REQUIRED');
+  const me = await request(app).get('/me').set('Authorization', 'Bearer access');
+  expect(me.status).toBe(200);
+  expect(me.body.passwordChangeRequired).toBe('expired');
+  jest.mocked(passwordChangeReason).mockResolvedValue(null);
+});
+
+it('locks a session the server sees as idle, whatever the browser does', async () => {
+  startSession();
+  jest.mocked(sessions.checkSessionActivity).mockResolvedValueOnce('locked');
+  expect((await request(app).get('/principal').set('Authorization', 'Bearer access')).status).toBe(423);
+});
+
+it('/auth/me answers for a locked session and says so, so a reload shows the lock screen', async () => {
+  startSession();
+  jest.mocked(sessions.checkSessionActivity).mockResolvedValueOnce('locked');
+  const locked = await request(app).get('/auth/me').set('Authorization', 'Bearer access');
+  expect(locked.status).toBe(200);
+  expect(locked.body.data).toMatchObject({ id: 'user', sessionLocked: true });
+  const open = await request(app).get('/auth/me').set('Authorization', 'Bearer access');
+  expect(open.body.data.sessionLocked).toBe(false);
+});
+
 it('switches in the same session, audits old and new names and rejects stale tokens and screen contexts', async () => {
   startSession(); const before = (await buildAuthUser('user', 'session'))!;
   const beforeExpiry = live.expiresAt;
@@ -133,7 +166,8 @@ it('prevents concurrent switches using an outdated session context', async () =>
 
 it('does not allow a locked session to switch roles', async () => {
   startSession(); const principal = (await buildAuthUser('user', 'session'))!;
-  jest.mocked(isLocked).mockResolvedValue(true);
+  jest.mocked(sessions.isSessionLocked).mockResolvedValue(true);
+  jest.mocked(sessions.checkSessionActivity).mockResolvedValue('locked');
   await expect(switchRole(principal, 'supervisor')).rejects.toMatchObject({ statusCode: 423 });
   expect(db.userSession.updateMany).not.toHaveBeenCalled();
 });

@@ -18,7 +18,7 @@ import { svc } from '@/services';
 import { apiError } from '@/lib/axios';
 import { toast } from '@/store/uiStore';
 import { ESignatureModal, type ESignaturePayload } from '@/components/common/ESignatureModal';
-import { formatDate, formatDateTime } from '@/lib/format';
+import { formatDate, formatDateTime, personLabel } from '@/lib/format';
 
 interface ScheduleRow {
   id: string;
@@ -78,7 +78,7 @@ function NewScheduleDialog({ open, onClose, onSaved }: { open: boolean; onClose:
   const topics = useLookup('topics');
   const users = useLookup('users');
   const topicOpts = useMemo<Option[]>(() => (topics.data ?? []).map((t) => ({ value: String(t.id), label: (t.topicNumber || t.topicCode) ? `${t.topicNumber || t.topicCode} – ${t.title ?? ''}` : String(t.title ?? t.id) })), [topics.data]);
-  const userOpts = useMemo<Option[]>(() => (users.data ?? []).map((u) => ({ value: String(u.id), label: `${u.fullName} (${u.employeeId})` })), [users.data]);
+  const userOpts = useMemo<Option[]>(() => (users.data ?? []).map((u) => ({ value: String(u.id), label: `${personLabel(u.fullName as string, u.employeeId as string | undefined)}` })), [users.data]);
   const trainerOptions = useMemo<Option[]>(() => [...userOpts, { value: OTHER_PERSON, label: 'Other (external trainer)…' }], [userOpts]);
 
   const [topicId, setTopicId] = useState('');
@@ -211,7 +211,7 @@ function OjtDialog({ open, onClose, onSaved }: { open: boolean; onClose: () => v
   const topics = useLookup('topics');
   const users = useLookup('users');
   const topicOpts = useMemo<Option[]>(() => (topics.data ?? []).map((t) => ({ value: String(t.id), label: (t.topicNumber || t.topicCode) ? `${t.topicNumber || t.topicCode} – ${t.title ?? ''}` : String(t.title ?? t.id) })), [topics.data]);
-  const userOpts = useMemo<Option[]>(() => (users.data ?? []).map((u) => ({ value: String(u.id), label: `${u.fullName} (${u.employeeId})` })), [users.data]);
+  const userOpts = useMemo<Option[]>(() => (users.data ?? []).map((u) => ({ value: String(u.id), label: `${personLabel(u.fullName as string, u.employeeId as string | undefined)}` })), [users.data]);
   const today = new Date().toISOString().slice(0, 10);
 
   const [topicId, setTopicId] = useState('');
@@ -330,7 +330,7 @@ function OfflineDialog({ open, onClose, onSaved }: { open: boolean; onClose: () 
   const topics = useLookup('topics');
   const users = useLookup('users');
   const topicOpts = useMemo<Option[]>(() => (topics.data ?? []).map((t) => ({ value: String(t.id), label: (t.topicNumber || t.topicCode) ? `${t.topicNumber || t.topicCode} – ${t.title ?? ''}` : String(t.title ?? t.id) })), [topics.data]);
-  const userOpts = useMemo<Option[]>(() => (users.data ?? []).map((u) => ({ value: String(u.id), label: `${u.fullName} (${u.employeeId})` })), [users.data]);
+  const userOpts = useMemo<Option[]>(() => (users.data ?? []).map((u) => ({ value: String(u.id), label: `${personLabel(u.fullName as string, u.employeeId as string | undefined)}` })), [users.data]);
   const today = new Date().toISOString().slice(0, 10);
 
   const [topicId, setTopicId] = useState('');

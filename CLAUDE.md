@@ -94,6 +94,21 @@ are matched by normalised name.
 - **Line endings are CRLF** (`core.autocrlf=true`, no `.gitattributes`). Scripts that
   rewrite files must preserve CRLF or they produce whole-file churn.
 
+## System Configuration: one definition per setting, applied live
+
+Every setting is one entry in `SYSTEM_CONFIG_FIELDS` (`shared/schemas/systemConfig.ts`):
+its type, range, default and description. The server validates every save with
+`normalizeConfigValue` (unknown keys are refused) and the settings page renders and
+validates each field from the same entry, so the two cannot disagree.
+
+| Rule | Where |
+|---|---|
+| A setting must take effect when saved, not at the next restart. Read it through `getConfig` (cached, invalidated on save) at the point of use; anything that holds a value (the job scheduler) listens to `configEvents` `'changed'`. | `systemConfig.service.ts`, `jobs/index.ts` |
+| Secrets (`type: 'secret'`) are never returned by the API and are written to the audit trail only as `***REDACTED***`. | `listConfig`, `updateConfig` |
+| Dates follow `system.timezone` everywhere through `setDisplayTimezone` (server formatters, day boundaries, export filenames, the browser via `GET /system-config/public`). Don't pass `APP_TIMEZONE` explicitly. | `utils/dateUtils.ts`, `frontend/src/lib/format.ts` |
+| The browser reads only `GET /system-config/public` (time zone, lock timeout, password length, default question count) — never the full list, which needs `systemConfig:view`. | `PublicSystemSettings` |
+| The inactivity lock and password expiry are enforced by the API (`checkSessionActivity`, `passwordChangeReason`), not just by the browser. | `auth.middleware.ts` |
+
 ## Assessment attempts: one definition of the allowance
 
 Never count attempts or compute a limit inline. Everything goes through

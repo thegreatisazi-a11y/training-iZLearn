@@ -63,18 +63,19 @@ export async function createApp(): Promise<Express> {
   // "https://app.vercel.app/" would otherwise never match.
   const stripSlash = (o: string) => o.trim().replace(/\/+$/, '');
   const envOrigins = env.frontendOrigin.split(',').map(stripSlash).filter(Boolean);
-  let allowedOrigins: string[] = envOrigins;
-  try {
-    const fromConfig = await getList('security.allowed_origins');
-    allowedOrigins = Array.from(new Set([...allowedOrigins, ...fromConfig.map(stripSlash)]));
-  } catch {
-    /* DB may not be reachable yet during tests — fall back to env origin */
-  }
+  // Read on every cross-origin request (from the settings cache), so a change in System
+  // Configuration applies at once — it used to be read once at startup.
+  const configOrigins = async (): Promise<string[]> => {
+    try { return (await getList('security.allowed_origins')).map(stripSlash); }
+    catch { return []; } // DB may not be reachable yet during tests — the env origin still applies
+  };
   app.use(
     cors({
       origin: (origin, cb) => {
-        if (!origin || allowedOrigins.includes(origin)) return cb(null, true);
-        return cb(new Error('Origin not allowed by CORS policy'));
+        if (!origin || envOrigins.includes(origin)) return cb(null, true);
+        configOrigins().then((list) => (list.includes(origin)
+          ? cb(null, true)
+          : cb(new Error('Origin not allowed by CORS policy'))));
       },
       credentials: true,
     }),
@@ -96,6 +97,6 @@ export async function createApp(): Promise<Express> {
   app.use(notFoundHandler);
   app.use(errorHandler);
 
-  logger.info(`CORS whitelist: ${allowedOrigins.join(', ')}`);
+  logger.info(`CORS whitelist: ${envOrigins.join(', ')} (plus System Configuration → Allowed web addresses)`);
   return app;
 }

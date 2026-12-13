@@ -2,7 +2,7 @@ import nodemailer, { Transporter } from 'nodemailer';
 import { prisma } from '../config/prisma';
 import { logger } from '../config/logger';
 import { auditContext } from '../utils/auditContext';
-import { getConfig, getNumber } from './systemConfig.service';
+import { getBool, getConfig, getNumber } from './systemConfig.service';
 import { emailQueue, EmailJobData } from '../jobs/queue';
 import { redisReady } from '../config/redis';
 
@@ -58,18 +58,30 @@ let transporter: Transporter | null = null;
 let transporterKey = '';
 
 async function getTransporter(): Promise<Transporter> {
-  const host = await getConfig('smtp.host');
+  const host = (await getConfig('smtp.host')).trim();
+  // An empty host used to fall through to nodemailer's default (localhost), so every
+  // email failed with a bare ECONNREFUSED. Say what is wrong instead.
+  if (!host) throw new Error('Email is not configured: System Configuration → Email (SMTP) → Mail server is empty.');
   const port = await getNumber('smtp.port', 587);
   const user = await getConfig('smtp.user');
   const pass = await getConfig('smtp.password');
+  const requireTls = await getBool('smtp.require_tls', true);
   // Recreate the transport after a password change as well as a host/user change.
-  const key = JSON.stringify([host, port, user, pass]);
+  const key = JSON.stringify([host, port, user, pass, requireTls]);
   if (transporter && key === transporterKey) return transporter;
   transporter = nodemailer.createTransport({
     host,
     port,
+    // 465 is TLS from the first byte; other ports upgrade with STARTTLS. Without requireTLS a
+    // server that did not offer STARTTLS silently received mail (and the password) in clear.
     secure: port === 465,
+    requireTLS: port !== 465 && requireTls,
     auth: user ? { user, pass } : undefined,
+    // nodemailer's defaults (2 min to connect, 10 min idle) let one unreachable server hold
+    // each queued email for minutes and back the whole queue up.
+    connectionTimeout: 15_000,
+    greetingTimeout: 15_000,
+    socketTimeout: 60_000,
   });
   transporterKey = key;
   return transporter;

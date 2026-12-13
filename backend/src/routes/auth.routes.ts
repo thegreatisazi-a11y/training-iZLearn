@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import * as c from '../controllers/auth.controller';
-import { authenticate } from '../middlewares/auth.middleware';
+import { authenticate, authenticateForPasswordChange, authenticateSelf } from '../middlewares/auth.middleware';
 import { authRateLimiter } from '../middlewares/rateLimit.middleware';
 import { validate } from '../middlewares/validate.middleware';
 import {
@@ -28,13 +28,13 @@ router.post('/login', validate(loginSchema), c.login);
 router.post('/refresh', validate(refreshSchema), c.refresh);
 
 // Authenticated endpoints.
-router.post('/logout', authenticate, c.logout);
-router.post('/lock', authenticate, c.lock);
+router.post('/logout', authenticateForPasswordChange, c.logout);
+router.post('/lock', authenticateForPasswordChange, c.lock);
 router.post('/unlock', validate(unlockSchema), c.unlock);
 router.delete('/sessions/previous', authenticate, c.terminatePreviousSessions);
-router.post('/change-password', authenticate, validate(changePasswordSchema), c.changePassword);
+router.post('/change-password', authenticateForPasswordChange, validate(changePasswordSchema), c.changePassword);
 router.post('/set-signature-password', authenticate, validate(setSignaturePasswordSchema), c.setSignaturePassword);
-router.get('/me', authenticate, c.me);
+router.get('/me', authenticateSelf, c.me);
 router.post('/switch-role', authenticate, validate(switchRoleSchema), c.switchRole);
 
 export default router;

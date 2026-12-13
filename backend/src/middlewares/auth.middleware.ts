@@ -1,8 +1,8 @@
 import { Request, Response, NextFunction } from 'express';
 import type { PermissionMatrix } from '@izlearn/shared';
 import { prisma } from '../config/prisma';
-import { isLocked } from '../config/redis';
-import { isSessionActive } from '../services/session.service';
+import { checkSessionActivity, isSessionActive } from '../services/session.service';
+import { passwordChangeReason } from '../services/passwordExpiry.service';
 import { verifyAccessToken } from '../utils/jwtUtils';
 import { AppError, asyncHandler } from '../utils/response';
 import { auditContext } from '../utils/auditContext';
@@ -39,11 +39,12 @@ export async function buildAuthUser(userId: string, sessionId: string): Promise<
     roleContext: session.roleContext,
     availableRoles: roles.map((item) => ({ id: item.id, name: item.roleName })),
     permissions: role.permissions as PermissionMatrix,
+    passwordChangeRequired: await passwordChangeReason(user),
   };
 }
 
-function makeAuthenticate(allowLocked: boolean) {
-  return asyncHandler(async (req: Request, _res: Response, next: NextFunction) => {
+function makeAuthenticate({ allowLocked = false, allowPasswordChange = false } = {}) {
+  return asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
     const header = req.headers.authorization;
     if (!header || !header.startsWith('Bearer ')) throw AppError.unauthorized();
     const token = header.slice(7);
@@ -61,9 +62,13 @@ function makeAuthenticate(allowLocked: boolean) {
       throw AppError.unauthorized('Your session has ended. Please log in again.');
     }
 
-    if (!allowLocked && (await isLocked(payload.sub, payload.sid))) {
+    // Locks a session idle past System Configuration → Session → Inactivity lock, and
+    // records this request as activity otherwise (see checkSessionActivity).
+    const sessionLocked = (await checkSessionActivity(payload.sub, payload.sid)) === 'locked';
+    if (sessionLocked && !allowLocked) {
       throw new AppError(423, 'LOCKED', 'Session is locked due to inactivity. Re-enter your password to continue.');
     }
+    res.locals.sessionLocked = sessionLocked;
 
     const authUser = await buildAuthUser(payload.sub, payload.sid);
     if (!authUser) throw AppError.unauthorized('Your active role or session is no longer available. Please sign in again.');
@@ -74,6 +79,12 @@ function makeAuthenticate(allowLocked: boolean) {
       throw new AppError(409, 'ROLE_CHANGED', 'Your active role changed. Reloading your current role.');
     }
 
+    if (authUser.passwordChangeRequired && !allowPasswordChange) {
+      throw new AppError(403, 'PASSWORD_CHANGE_REQUIRED', authUser.passwordChangeRequired === 'expired'
+        ? 'Your password has expired. Choose a new password to continue.'
+        : 'Choose a new password to continue.');
+    }
+
     req.user = authUser;
     auditContext.setActor({ userId: authUser.id, userFullName: authUser.fullName, userUsername: authUser.windowsUsername, sessionId: authUser.sessionId, activeRoleId: authUser.activeRoleId, activeRoleName: authUser.activeRoleName });
     auditContext.setRequestMeta({ sessionId: authUser.sessionId });
@@ -81,8 +92,22 @@ function makeAuthenticate(allowLocked: boolean) {
   });
 }
 
-/** Standard guard — rejects locked sessions. */
-export const authenticate = makeAuthenticate(false);
+/** Standard guard — rejects locked sessions and users who must change their password first. */
+export const authenticate = makeAuthenticate();
 
 /** Variant used by the unlock endpoint — permits a locked session to re-auth. */
-export const authenticateAllowLocked = makeAuthenticate(true);
+export const authenticateAllowLocked = makeAuthenticate({ allowLocked: true });
+
+/**
+ * `GET /auth/me` only: answers for a locked session too (with `sessionLocked: true`), so a
+ * page reloaded while locked shows the lock screen instead of discarding the tokens and
+ * sending the user to sign in again — which would leave the locked session behind and
+ * greet them with "an active session exists". It returns only the caller's own profile.
+ */
+export const authenticateSelf = makeAuthenticate({ allowLocked: true, allowPasswordChange: true });
+
+/**
+ * For the few calls a user who must change their password still needs: change it, sign
+ * out, lock, read their own profile and the browser settings.
+ */
+export const authenticateForPasswordChange = makeAuthenticate({ allowPasswordChange: true });

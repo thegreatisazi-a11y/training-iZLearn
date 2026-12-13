@@ -730,6 +730,10 @@ model CertificateTemplate {
   signatory2Name             String?
   signatory2Title            String?
   signatory2SignatureImagePath String?
+  // Any number of signatories (up to MAX_SIGNATORIES): [{ name, title, signatureImagePath }].
+  // When set (even to []), it replaces the two fixed signatory1*/signatory2* columns above,
+  // which are kept only so templates saved before it still render (templateSignatories()).
+  signatories                Json?
   showBorder                 Boolean         @default(true)
   borderColor                String          @default("#0f766e")
   borderWidth                Int             @default(6)
@@ -982,6 +986,11 @@ model UserSession {
   expiresAt    DateTime
   isActive     Boolean  @default(true)
   createdAt    DateTime @default(now())
+  /// Last authenticated request (written at most once a minute). Drives the server-side
+  /// inactivity lock (System Configuration → Session → Inactivity lock).
+  lastActivityAt DateTime?
+  /// Set while the screen is locked; cleared only by re-entering the password.
+  lockedAt     DateTime?
 
   @@index([userId])
 }

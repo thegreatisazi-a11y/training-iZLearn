@@ -1,5 +1,5 @@
 import { prisma } from '../../config/prisma';
-import { getList } from '../../services/systemConfig.service';
+import { getBool, getList } from '../../services/systemConfig.service';
 import { notifyTrainingDue, notifyTrainingOverdue, notifyTrainingAssigned } from '../../services/notification.service';
 import { finalizeStaleAttempts } from '../../services/assessment.service';
 import { startOfDay, endOfDay, addDays } from '../../utils/dateUtils';
@@ -47,7 +47,11 @@ export async function runDueReminderCheck() {
   }
 
   // Due in N days for each configured threshold.
-  const thresholds = (await getList('reminder.days_before_due')).map((n) => parseInt(n, 10)).filter(Number.isFinite);
+  // Each threshold once ("3,3" sent the same reminder twice), and only days still ahead.
+  // "Due-date reminders" off: no reminders before the due date (overdue handling above still runs).
+  const remindersOn = await getBool('reminder.enabled', true);
+  const thresholds = [...new Set((remindersOn ? await getList('reminder.days_before_due') : []).map((n) => parseInt(n, 10)))]
+    .filter((d) => Number.isFinite(d) && d > 0);
   for (const days of thresholds) {
     const target = addDays(now, days);
     const due = await prisma.trainingAssignment.findMany({

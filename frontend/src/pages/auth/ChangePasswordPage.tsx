@@ -11,6 +11,8 @@ import { toast } from '@/store/uiStore';
 export default function ChangePasswordPage() {
   const user = useAuthStore((s) => s.user);
   const mustChangePassword = useAuthStore((s) => s.mustChangePassword);
+  const reason = useAuthStore((s) => s.passwordChangeReason);
+  const minLength = useAuthStore((s) => s.settings.passwordMinLength);
   const [currentPassword, setCurrent] = useState('');
   const [newPassword, setNew] = useState('');
   const [confirmPassword, setConfirm] = useState('');
@@ -27,7 +29,7 @@ export default function ChangePasswordPage() {
     setError('');
     try {
       await svc.auth.changePassword({ currentPassword, newPassword, confirmPassword });
-      useAuthStore.setState({ mustChangePassword: false });
+      useAuthStore.setState({ mustChangePassword: false, passwordChangeReason: null });
       toast.success('Password changed successfully.');
       // Full-page redirect avoids the lazy-Suspense blank flash and resets all state.
       window.location.replace('/');
@@ -45,7 +47,8 @@ export default function ChangePasswordPage() {
         </CardHeader>
         <CardContent>
           <p className="mb-4 text-sm text-slate-500">
-            Your password must be changed before continuing. It must contain upper- and lower-case letters, a digit and a special character.
+            {reason === 'expired' ? 'Your password has expired. Choose a new one to continue.' : 'Your password must be changed before continuing.'}{' '}
+            It must be at least {minLength} characters and contain upper- and lower-case letters, a digit and a special character.
           </p>
           <form onSubmit={submit}>
             <Field label="Current Password" required>

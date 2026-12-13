@@ -9,13 +9,19 @@
  * No dependencies — `shared` carries only zod, so the IST formatting is done with Intl.
  */
 
-/** The application's display timezone. Every user-visible date/time renders in IST. */
+/** The default display timezone (System Configuration → System → Time zone overrides it). */
 export const APP_TIMEZONE = 'Asia/Kolkata';
+
+let stampTimezone = APP_TIMEZONE;
+/** Set by the server and the browser from `system.timezone`, so filenames use the same zone as the content. */
+export function setExportTimezone(tz: string): void {
+  stampTimezone = tz;
+}
 
 /** The calendar/clock parts of an instant as seen in IST, regardless of host timezone. */
 function istParts(date: Date): Record<string, string> {
   const parts = new Intl.DateTimeFormat('en-GB', {
-    timeZone: APP_TIMEZONE,
+    timeZone: stampTimezone,
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',

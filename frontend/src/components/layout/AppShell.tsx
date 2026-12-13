@@ -4,9 +4,11 @@ import { Topbar } from './Topbar';
 import { Toaster } from '../common/Toaster';
 import { InactivityLockOverlay } from '../auth/InactivityLockOverlay';
 import { useIdleLock } from '@/hooks/useIdleLock';
+import { useAuthStore } from '@/store/authStore';
 
 export function AppShell() {
-  useIdleLock(15);
+  // System Configuration → Session → Inactivity lock (the server enforces it as well).
+  useIdleLock(useAuthStore((s) => s.settings.sessionTimeoutMinutes));
   return (
     <div className="flex h-screen overflow-hidden">
       <Sidebar />

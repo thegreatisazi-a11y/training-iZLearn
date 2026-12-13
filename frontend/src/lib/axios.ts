@@ -92,6 +92,14 @@ api.interceptors.response.use(
       return Promise.reject(error);
     }
 
+    // The password must be changed first (administrator reset, or expired).
+    const errorBody = (error.response?.data as { error?: { code?: string; message?: string } })?.error;
+    if (status === 403 && errorBody?.code === 'PASSWORD_CHANGE_REQUIRED') {
+      const reason = /expired/i.test(errorBody.message ?? '') ? 'expired' : 'reset';
+      window.dispatchEvent(new CustomEvent('izlearn:password-change-required', { detail: { reason } }));
+      return Promise.reject(error);
+    }
+
     // Inactivity lock — surfaced to the lock overlay.
     if (status === 423) {
       window.dispatchEvent(new CustomEvent('izlearn:locked'));

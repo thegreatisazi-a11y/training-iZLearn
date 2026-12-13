@@ -1,6 +1,7 @@
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 import timezone from 'dayjs/plugin/timezone';
+import { setExportTimezone } from '@izlearn/shared';
 
 dayjs.extend(utc);
 dayjs.extend(timezone);
@@ -15,25 +16,40 @@ dayjs.extend(timezone);
  */
 export const APP_TIMEZONE = 'Asia/Kolkata';
 
+/**
+ * The configured `system.timezone`, set by systemConfig.service whenever it (re)loads the
+ * settings. Every formatter and day boundary below defaults to it, so changing the zone in
+ * System Configuration changes dates everywhere — emails, exports, PDFs and "today" in
+ * due dates — not only in the few places that passed the zone explicitly.
+ */
+let displayTimezone = APP_TIMEZONE;
+export function setDisplayTimezone(tz: string): void {
+  displayTimezone = tz;
+  setExportTimezone(tz);
+}
+export function getDisplayTimezone(): string {
+  return displayTimezone;
+}
+
 /** Authoritative "now" — always the server clock (never client-supplied). */
 export function now(): Date {
   return new Date();
 }
 
 /** Display a date as DD/MM/YY in the configured timezone (IST unless overridden). */
-export function formatDate(date: Date | string | null | undefined, tz = APP_TIMEZONE): string {
+export function formatDate(date: Date | string | null | undefined, tz = displayTimezone): string {
   if (!date) return '';
   return dayjs(date).tz(tz).format('DD/MM/YY');
 }
 
 /** Display a timestamp as DD/MM/YY HH:mm in the configured timezone (IST unless overridden). */
-export function formatDateTime(date: Date | string | null | undefined, tz = APP_TIMEZONE): string {
+export function formatDateTime(date: Date | string | null | undefined, tz = displayTimezone): string {
   if (!date) return '';
   return dayjs(date).tz(tz).format('DD/MM/YY HH:mm');
 }
 
 /** Audit exports show seconds without changing timestamps elsewhere. */
-export function formatDateTimeSeconds(date: Date | string | null | undefined, tz = APP_TIMEZONE): string {
+export function formatDateTimeSeconds(date: Date | string | null | undefined, tz = displayTimezone): string {
   if (!date) return '';
   return dayjs(date).tz(tz).format('DD/MM/YY HH:mm:ss');
 }
@@ -43,13 +59,13 @@ export function formatDateTimeSeconds(date: Date | string | null | undefined, tz
  * `Date#toISOString().slice(0, 10)` is UTC, so for IST (UTC+5:30) anything stored after
  * 18:30 UTC rendered as the PREVIOUS day — a wrong date, not just a wrong clock.
  */
-export function formatDateIso(date: Date | string | null | undefined, tz = APP_TIMEZONE): string {
+export function formatDateIso(date: Date | string | null | undefined, tz = displayTimezone): string {
   if (!date) return '';
   return dayjs(date).tz(tz).format('YYYY-MM-DD');
 }
 
 /** "Generated on …" stamp for export footers, always in the display timezone. */
-export function formatStamp(date: Date | string = new Date(), tz = APP_TIMEZONE): string {
+export function formatStamp(date: Date | string = new Date(), tz = displayTimezone): string {
   return dayjs(date).tz(tz).format('DD/MM/YY HH:mm');
 }
 
@@ -65,12 +81,14 @@ export function isFuture(date: Date): boolean {
   return dayjs(date).isAfter(dayjs());
 }
 
+/** Start of the calendar day containing `date`, in the display time zone (not the host's, which is UTC). */
 export function startOfDay(date: Date): Date {
-  return dayjs(date).startOf('day').toDate();
+  return dayjs(date).tz(displayTimezone).startOf('day').toDate();
 }
 
+/** End of the calendar day containing `date`, in the display time zone. */
 export function endOfDay(date: Date): Date {
-  return dayjs(date).endOf('day').toDate();
+  return dayjs(date).tz(displayTimezone).endOf('day').toDate();
 }
 
 /**
@@ -79,6 +97,7 @@ export function endOfDay(date: Date): Date {
  * (DATE-1). A full datetime is used as-is.
  */
 export function toEndBound(value: string): Date {
-  const d = new Date(value);
-  return /^\d{4}-\d{2}-\d{2}$/.test(value.trim()) ? endOfDay(d) : d;
+  const v = value.trim();
+  // A date-only value names a day in the display zone; read it there, not as UTC midnight.
+  return /^\d{4}-\d{2}-\d{2}$/.test(v) ? dayjs.tz(v, displayTimezone).endOf('day').toDate() : new Date(value);
 }

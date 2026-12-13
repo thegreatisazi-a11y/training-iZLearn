@@ -36,6 +36,28 @@ const colorString = z
 /** A string that may hold a URL, a data: URI (uploaded image), or be empty. */
 const imageRef = z.string().max(5_000_000).optional().or(z.literal('').transform(() => undefined));
 
+/** Largest signature image accepted, in bytes of the original file. */
+export const SIGNATURE_IMAGE_MAX_BYTES = 500 * 1024;
+/**
+ * A signatory's signature: an uploaded PNG or JPEG as a data: URI, or empty to remove it.
+ * Nothing else, since it is placed into the certificate HTML that the server renders.
+ */
+const signatureImageRef = z
+  .string()
+  .max(Math.ceil((SIGNATURE_IMAGE_MAX_BYTES * 4) / 3) + 64, { message: 'The signature image must be at most 500 KB.' })
+  .regex(/^(data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+)?$/, { message: 'The signature must be a PNG or JPEG image.' })
+  .optional();
+
+/** Most signatories one certificate can show side by side and still fit the page. */
+export const MAX_SIGNATORIES = 4;
+
+export const signatorySchema = z.object({
+  name: z.string().max(200).optional(),
+  title: z.string().max(200).optional(),
+  signatureImagePath: signatureImageRef,
+});
+export type Signatory = z.infer<typeof signatorySchema>;
+
 export const certificateTemplateSchema = z.object({
   templateName: z.string().min(1, { message: 'Template name is required' }),
   certificateType,
@@ -69,12 +91,14 @@ export const certificateTemplateSchema = z.object({
   bodyFontSize: z.coerce.number().int().min(6).max(96).default(18),
   footerFontSize: z.coerce.number().int().min(6).max(72).default(12),
   signatoryFontSize: z.coerce.number().int().min(6).max(72).default(13),
+  /** The signatories, in order. Replaces the signatory1/signatory2 fields (kept for older templates). */
+  signatories: z.array(signatorySchema).max(MAX_SIGNATORIES, { message: `At most ${MAX_SIGNATORIES} signatories fit on a certificate.` }).optional(),
   signatory1Name: z.string().optional(),
   signatory1Title: z.string().optional(),
-  signatory1SignatureImagePath: imageRef,
+  signatory1SignatureImagePath: signatureImageRef,
   signatory2Name: z.string().optional(),
   signatory2Title: z.string().optional(),
-  signatory2SignatureImagePath: imageRef,
+  signatory2SignatureImagePath: signatureImageRef,
   showBorder: z.boolean().default(true),
   borderColor: colorString.default('#0f766e'),
   borderWidth: z.coerce.number().int().min(0).max(40).default(6),
@@ -123,8 +147,10 @@ export const SAMPLE_CERT_DATA: CertificatePlaceholderData = {
 type Loosen<T> = { [K in keyof T]?: T[K] | null };
 export type CertificateTemplateLike = Omit<
   Loosen<CertificateTemplateInput>,
-  'certificateType' | 'orientation' | 'pageSize' | 'fontFamily'
+  'certificateType' | 'orientation' | 'pageSize' | 'fontFamily' | 'signatories'
 > & {
+  /** Form input (Signatory[]) or a stored Json column; read through templateSignatories(). */
+  signatories?: unknown;
   certificateType?: string | null;
   orientation?: string | null;
   pageSize?: string | null;
@@ -162,8 +188,37 @@ export function applyPlaceholders(text: string, data: CertificatePlaceholderData
   });
 }
 
+/**
+ * An image the certificate may show: a plain http(s) address or a base64 image data: URI.
+ * The value goes into an src attribute and a CSS url(), so quotes, brackets and spaces
+ * are refused rather than escaped.
+ */
 function isRenderableImage(s?: string | null): boolean {
-  return !!s && /^(https?:|data:)/.test(s);
+  return !!s && /^(https?:\/\/[^\s"'<>()\\]+|data:image\/(png|jpe?g|gif|webp|svg\+xml);base64,[A-Za-z0-9+/=]+)$/i.test(s);
+}
+
+type SignatorySource = {
+  signatories?: unknown;
+  signatory1Name?: string | null; signatory1Title?: string | null; signatory1SignatureImagePath?: string | null;
+  signatory2Name?: string | null; signatory2Title?: string | null; signatory2SignatureImagePath?: string | null;
+};
+
+/**
+ * A template's signatories as a list. A template saved before the list existed has its
+ * two fixed signatories read instead; blank ones are left out either way.
+ */
+export function templateSignatories(t: SignatorySource): Signatory[] {
+  const list: Signatory[] = Array.isArray(t.signatories)
+    ? (t.signatories as Array<Record<string, unknown> | null>).map((s) => ({
+      name: typeof s?.name === 'string' ? s.name : '',
+      title: typeof s?.title === 'string' ? s.title : '',
+      signatureImagePath: typeof s?.signatureImagePath === 'string' ? s.signatureImagePath : '',
+    }))
+    : [
+      { name: t.signatory1Name ?? '', title: t.signatory1Title ?? '', signatureImagePath: t.signatory1SignatureImagePath ?? '' },
+      { name: t.signatory2Name ?? '', title: t.signatory2Title ?? '', signatureImagePath: t.signatory2SignatureImagePath ?? '' },
+    ];
+  return list.filter((s) => s.name?.trim() || s.title?.trim() || s.signatureImagePath);
 }
 
 /**
@@ -212,8 +267,7 @@ export function renderCertificateTemplateHtml(
     </div>`;
   };
 
-  const s1 = sigBlock(t.signatory1Name, t.signatory1Title, t.signatory1SignatureImagePath);
-  const s2 = sigBlock(t.signatory2Name, t.signatory2Title, t.signatory2SignatureImagePath);
+  const sigs = templateSignatories(t).slice(0, MAX_SIGNATORIES).map((s) => sigBlock(s.name, s.title, s.signatureImagePath)).join('');
 
   // Render each field only when it has content so the stack auto-reflows (no empty
   // gaps) when a field is left blank / removed. `name` is always present (the
@@ -256,7 +310,9 @@ export function renderCertificateTemplateHtml(
     .name { font-size:${nameSize}px; color:${primary}; margin:0; border-bottom:2px solid ${secondary}; display:inline-block; padding:0 30px 8px; }
     .body { font-size:${bodySize}px; color:${secondary}; line-height:1.6; margin:0; max-width:78%; }
     .sigs { width:100%; display:flex; justify-content:space-around; padding:0 40px; }
-    .sig { font-size:${sigSize}px; color:${secondary}; min-width:200px; }
+    .sigs { gap:24px; }
+    /* Share the row equally, however many signatories there are (up to MAX_SIGNATORIES). */
+    .sig { font-size:${sigSize}px; color:${secondary}; flex:0 1 220px; min-width:0; }
     .footer { width:100%; font-size:${footerSize}px; color:${secondary}; }
     .sigimg { max-height:46px; display:block; margin:0 auto 2px; }
     .sigspace { height:46px; }
@@ -271,7 +327,7 @@ export function renderCertificateTemplateHtml(
       ${block('sub', subHtml)}
       <div class="name">${esc(data.employeeName)}</div>
       ${block('body', bodyHtml)}
-      ${s1 || s2 ? `<div class="sigs">${s1}${s2}</div>` : ''}
+      ${sigs ? `<div class="sigs">${sigs}</div>` : ''}
       ${footerHtml.trim() ? `<div class="footer">${footerHtml}</div>` : ''}
     </div>
   </body></html>`;

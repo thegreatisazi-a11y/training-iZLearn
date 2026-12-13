@@ -1,5 +1,6 @@
 import { Request } from 'express';
 import { prisma } from '../config/prisma';
+import { ownAssignmentId, assertAssignedIfRequired } from '../utils/trainingAccess';
 import { AppError } from '../utils/response';
 import { auditContext } from '../utils/auditContext';
 import { addMonths } from '../utils/dateUtils';
@@ -121,9 +122,11 @@ function sanitizeForClient(q: SnapshotQuestion) {
 }
 
 /** Start (generate) an assessment attempt. */
-export async function startAttempt(userId: string, topicId: string, assignmentId?: string) {
+export async function startAttempt(userId: string, topicId: string, requestedAssignmentId?: string) {
   const topic = await prisma.trainingTopic.findFirst({ where: { id: topicId, isDeleted: false } });
   if (!topic) throw AppError.notFound('Training course not found');
+  // Only the learner's own assignment for this course may be moved by their attempt.
+  const assignmentId = await ownAssignmentId(userId, topicId, requestedAssignmentId);
   // SECURITY / GxP (ASMT-1): only a currently PUBLISHED course version may be assessed.
   // Blocks starting an attempt (and thus minting a certificate) against a DRAFT/under-review
   // or an ARCHIVED/superseded version reached by guessing the course id.
@@ -147,10 +150,7 @@ export async function startAttempt(userId: string, topicId: string, assignmentId
   if (assignments.length > 0 && assignments.every((a) => a.status === 'OVERDUE')) {
     throw AppError.conflict('This training is overdue. Request access from your supervisor to continue.');
   }
-  const requireAssignment = await getBool('assessment.require_assignment', false);
-  if (requireAssignment && assignments.length === 0) {
-    throw AppError.forbidden('This assessment is only accessible once a training has been assigned to you.');
-  }
+  await assertAssignedIfRequired(userId, topicId);
 
   const priorAttempts = await prisma.assessmentAttempt.findMany({
     where: { userId, topicId, isDeleted: false },
@@ -238,7 +238,8 @@ export async function startAttempt(userId: string, topicId: string, assignmentId
   // Build the question set: all mandatory + (optionally randomized) non-mandatory up to the count.
   // The per-course questionLimit takes precedence over the global default.
   const rnd = topic.randomizeQuestions;
-  const count = topic.questionLimit ?? (await getNumber('assessment.default_question_count', 10));
+  // At least one: a stored 0 or negative default drew no optional questions at all.
+  const count = Math.max(1, topic.questionLimit ?? (await getNumber('assessment.default_question_count', 10)));
   const pool = await prisma.question.findMany({
     // The live question set = all active, non-deleted questions for this course. (We do NOT
     // pin to topicVersion: a question change now bumps the course version, and pinning
@@ -570,9 +571,10 @@ export async function submitAttempt(
  * a read + Terms-&-Conditions acknowledgement. Records a passed "attempt" marker so
  * completion, refresher scheduling and certificate issuance behave like a quiz pass.
  */
-export async function completeByAcknowledgement(userId: string, topicId: string, assignmentId?: string): Promise<AssessmentResult> {
+export async function completeByAcknowledgement(userId: string, topicId: string, requestedAssignmentId?: string): Promise<AssessmentResult> {
   const topic = await prisma.trainingTopic.findFirst({ where: { id: topicId, isDeleted: false } });
   if (!topic) throw AppError.notFound('Training course not found');
+  const assignmentId = await ownAssignmentId(userId, topicId, requestedAssignmentId);
   // SECURITY / GxP (ASMT-1): only a currently PUBLISHED course version may be completed.
   if (topic.status !== 'PUBLISHED') {
     throw AppError.conflict('This training is not currently published and cannot be completed.');
@@ -580,6 +582,8 @@ export async function completeByAcknowledgement(userId: string, topicId: string,
   if (topic.requiresAssessment) throw AppError.badRequest('This training requires an assessment and cannot be completed by acknowledgement.');
   const exception = await prisma.trainingAssignment.findFirst({ where: { userId, topicId, isDeleted: false, status: 'NOT_REQUIRED' } });
   if (exception) throw AppError.conflict('This training is not required for you. Ask your supervisor to restore it first.');
+  // Same rule as starting an assessment (System Configuration → Require an assignment).
+  await assertAssignedIfRequired(userId, topicId);
 
   // A reading-only course IS its material: with no document attached there is nothing to read,
   // so "I have read & understood" would be meaningless and the training would be completable

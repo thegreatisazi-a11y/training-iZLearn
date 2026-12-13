@@ -57,6 +57,14 @@ export const REPORT_TYPES = [
 export type ReportType = (typeof REPORT_TYPES)[number];
 
 /**
+ * Reports whose module is parked (its screens are commented out, not deleted): kept in
+ * REPORT_TYPES so the contract and builder stay intact, but not offered or run.
+ */
+export const PARKED_REPORT_TYPES: ReadonlySet<ReportType> = new Set<ReportType>(['bundle-assignment-status']);
+export const isAvailableReport = (type: string): type is ReportType =>
+  (REPORT_TYPES as readonly string[]).includes(type) && !PARKED_REPORT_TYPES.has(type as ReportType);
+
+/**
  * The filter controls each report actually USES. The Reports UI renders only these for the
  * selected report (so no filter is ever silently ignored — e.g. Course has no effect on the
  * aggregate department/designation reports, so it isn't offered there). Keep this in sync with

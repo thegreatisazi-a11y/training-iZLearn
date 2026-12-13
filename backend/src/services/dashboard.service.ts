@@ -4,6 +4,9 @@ import { isVisiblePersonalTraining } from '../utils/personalTrainingVisibility';
 import type { AuthUser } from '../types';
 import type { PermissionAction } from '@izlearn/shared';
 
+/** The dashboard's "Refreshers Due" tile looks this many days ahead. */
+export const REFRESHER_WINDOW_DAYS = 30;
+
 const MY_STATUSES = ['PENDING', 'IN_PROGRESS', 'COMPLETED', 'OVERDUE', 'BLOCKED', 'WAIVED'] as const;
 
 /** Role-aware dashboard payload — the frontend renders only the sections the user has. */
@@ -35,10 +38,16 @@ export async function getDashboard(user: AuthUser) {
       });
     }),
   );
-  // CR-42: a refresher is "due" once its date has arrived on the COMPLETED assignment
-  // (the new pending assignment is only created by the refresher job at that point).
+  // CR-42: refreshers coming due in the next REFRESHER_WINDOW_DAYS. The date sits on the
+  // COMPLETED assignment until the nightly refresher job turns it into a new pending
+  // assignment (and clears it), so a date already passed but not yet processed counts too.
+  // Counting only dates already passed showed 0 almost always, since that job runs daily.
   const refresherDue = await prisma.trainingAssignment.count({
-    where: { userId: user.id, isDeleted: false, status: 'COMPLETED', refresherDueDate: { not: null, lte: new Date() }, ...currentOnly },
+    where: {
+      userId: user.id, isDeleted: false, status: 'COMPLETED',
+      refresherDueDate: { not: null, lte: new Date(Date.now() + REFRESHER_WINDOW_DAYS * 86_400_000) },
+      ...currentOnly,
+    },
   });
   const myCertificates = await prisma.certificate.count({ where: { userId: user.id, isDeleted: false } });
   // Per-user dashboard layout (which section-widgets are shown and their order).

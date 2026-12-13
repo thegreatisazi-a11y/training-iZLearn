@@ -53,7 +53,7 @@ export const setSignaturePassword = asyncHandler(async (req: Request, res: Respo
 });
 
 export const me = asyncHandler(async (req: Request, res: Response) => {
-  sendSuccess(res, req.user);
+  sendSuccess(res, { ...req.user, sessionLocked: res.locals.sessionLocked === true });
 });
 
 export const switchRole = asyncHandler(async (req: Request, res: Response) => {

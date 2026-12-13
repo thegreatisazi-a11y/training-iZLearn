@@ -1,5 +1,4 @@
 import { prisma } from '../config/prisma';
-import { isLocked, clearLock, setLocked } from '../config/redis';
 import { signAccessToken, verifyRefreshToken } from '../utils/jwtUtils';
 import { hashPassword, comparePassword, validatePasswordPolicy, assertNotReused } from '../utils/passwordUtils';
 import { AppError } from '../utils/response';
@@ -35,6 +34,7 @@ export interface LoginResult {
   refreshToken: string;
   user: AuthUser;
   mustChangePassword: boolean;
+  passwordChangeReason: 'reset' | 'expired' | null;
 }
 
 export interface RoleSelectionResult {
@@ -176,7 +176,9 @@ export async function login(
     userAgent,
   });
 
-  return { accessToken, refreshToken, user: authUser, mustChangePassword: user.mustChangePassword };
+  // An administrator's reset or an expired password: the browser goes straight to
+  // Change Password, and the API refuses everything else until it is changed.
+  return { accessToken, refreshToken, user: authUser, mustChangePassword: authUser.passwordChangeRequired !== null, passwordChangeReason: authUser.passwordChangeRequired };
 }
 
 /** Issue a fresh access token from a valid refresh token (session must still be live and unlocked). */
@@ -192,7 +194,7 @@ export async function refresh(refreshToken: string): Promise<{ accessToken: stri
   if (!sessions.some((s) => s.sessionId === payload.sid)) {
     throw AppError.unauthorized('Your session has ended. Please log in again.');
   }
-  if (await isLocked(payload.sub, payload.sid)) {
+  if ((await session.checkSessionActivity(payload.sub, payload.sid)) === 'locked') {
     throw new AppError(423, 'LOCKED', 'Session is locked due to inactivity. Re-enter your password to continue.');
   }
 
@@ -206,7 +208,7 @@ export async function switchRole(current: AuthUser, activeRoleId: string) {
   const roles = await assignedActiveRoles(current.id);
   const next = roles.find((role) => role.id === activeRoleId);
   if (!next) throw AppError.forbidden('The selected role is not currently assigned to your account.');
-  if (await isLocked(current.id, current.sessionId)) throw new AppError(423, 'LOCKED', 'Unlock your session before switching roles.');
+  if (await session.isSessionLocked(current.id, current.sessionId)) throw new AppError(423, 'LOCKED', 'Unlock your session before switching roles.');
   let expectedContext = current.roleContext;
   if (current.activeRoleId !== next.id) {
     const roleContext = randomUUID();
@@ -240,7 +242,8 @@ export async function logout(userId: string, sessionId: string): Promise<void> {
 
 /** Lock the current session due to inactivity (released by re-authenticating). */
 export async function lockSession(userId: string, sessionId: string): Promise<void> {
-  await setLocked(userId, sessionId, 3600);
+  // Durable: stays locked until the password is entered (no expiry, no Redis dependency).
+  await session.setSessionLocked(userId, sessionId, true);
   await recordEvent({ action: 'SESSION_LOCKED', entityType: 'UserSession', entityId: sessionId });
 }
 
@@ -306,7 +309,7 @@ export async function unlock(
   const principal = await buildAuthUser(user.id, payload.sid);
   if (!principal) throw new AppError(401, 'SESSION_EXPIRED', 'Your active role is no longer available. Please sign in again.');
   auditContext.setActor({ userId: user.id, userFullName: user.fullName, userUsername: user.windowsUsername, sessionId: payload.sid, activeRoleId: principal.activeRoleId, activeRoleName: principal.activeRoleName });
-  await clearLock(user.id, payload.sid);
+  await session.setSessionLocked(user.id, payload.sid, false);
   await recordEvent({ action: 'SESSION_UNLOCKED', entityType: 'UserSession', entityId: payload.sid, ipAddress: ip, userAgent });
   return { accessToken: signAccessToken(user.id, payload.sid, principal) };
 }

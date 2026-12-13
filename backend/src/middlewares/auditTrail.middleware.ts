@@ -43,6 +43,8 @@ const AUDITED_MODELS = new Set<string>([
   'FeedbackResponse',
   'Announcement',
   'SystemConfig',
+  // Email on/off switches and template overrides are configuration too.
+  'NotificationSetting',
   'TrainingTypeMaster',
   'DocumentTypeMaster',
   'DesignationMaster',
@@ -71,6 +73,11 @@ function clientProp(model: string): string {
   return model.charAt(0).toLowerCase() + model.slice(1);
 }
 
+/** A record as an audit row stores it: dates as ISO strings, secrets redacted. */
+export function sanitizeForAudit(value: unknown): unknown {
+  return sanitize(value);
+}
+
 function sanitize(value: unknown): unknown {
   if (value === null || value === undefined) return value;
   if (value instanceof Date) return value.toISOString();
@@ -87,7 +94,7 @@ function sanitize(value: unknown): unknown {
 
 function deriveAction(model: string, action: string, data: unknown, override?: string): string {
   if (override) return override;
-  if (model === 'SystemConfig') return 'CONFIG_CHANGE';
+  if (model === 'SystemConfig' || model === 'NotificationSetting') return 'CONFIG_CHANGE';
   if (model === 'UserRole') return action === 'create' ? 'PERMISSION_CHANGE' : 'PERMISSION_CHANGE';
   switch (action) {
     case 'create':

@@ -231,7 +231,7 @@ export default function DashboardPage() {
           <Stat icon={CheckCircle2} label="Completed" value={me.completed ?? 0} tone="bg-green-100 text-green-700" to="/my-trainings?filter=completed" />
           <Stat icon={AlertTriangle} label="Overdue" value={me.overdue ?? 0} tone="bg-red-100 text-red-700" to="/my-trainings?filter=overdue" />
           <Stat icon={Ban} label="Blocked" value={me.blocked ?? 0} tone="bg-red-100 text-red-700" to="/my-trainings?filter=blocked" />
-          <Stat icon={RefreshCw} label="Refresher Due" value={me.refresherDue ?? 0} tone="bg-purple-100 text-purple-700" to="/my-trainings" />
+          <Stat icon={RefreshCw} label="Refreshers Due (next 30 days)" value={me.refresherDue ?? 0} tone="bg-purple-100 text-purple-700" to="/my-trainings?filter=completed" />
           <Stat icon={Award} label="Certificates" value={me.certificates ?? 0} tone="bg-teal-100 text-teal-700" to="/certificates" />
         </>,
       ),

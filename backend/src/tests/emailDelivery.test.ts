@@ -6,7 +6,7 @@ import { getConfig } from '../services/systemConfig.service';
 import { renderEmail } from '../utils/emailTemplates';
 
 jest.mock('../config/prisma', () => ({ prisma: { emailNotificationLog: { update: jest.fn() } } }));
-jest.mock('../services/systemConfig.service', () => ({ getConfig: jest.fn(), getNumber: jest.fn(async () => port) }));
+jest.mock('../services/systemConfig.service', () => ({ getConfig: jest.fn(), getNumber: jest.fn(async () => port), getBool: jest.fn(async () => false) }));
 jest.mock('../jobs/queue', () => ({ emailQueue: { add: jest.fn() } }));
 jest.mock('../config/redis', () => ({ redisReady: () => true }));
 

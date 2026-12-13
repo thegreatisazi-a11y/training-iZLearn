@@ -6,13 +6,15 @@ import { Readable } from 'stream';
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'resumable-'));
 let limitBytes = 0;
 jest.mock('../config/env', () => ({ env: { storage: { tmp } } }));
+let storageMax: number | null = null;
+jest.mock('../services/storage.service', () => ({ storageMaxFileBytes: () => storageMax, storageDriver: () => 'mongo' }));
 jest.mock('../services/uploadPolicy.service', () => ({
   getUploadLimitBytes: async () => limitBytes,
   uploadLimitMessage: (b: number) => `File exceeds the maximum size of ${b} bytes.`,
 }));
 
 import {
-  appendChunk, cancelUpload, removeStaleSessions, RESUMABLE_STALE_MS, partPath, releaseIfStored, startUpload, stagedFile, uploadStatus,
+  appendChunk, cancelUpload, isFinalizing, removeStaleSessions, RESUMABLE_STALE_MS, partPath, startResumableCleanup, startUpload, uploadStatus,
 } from '../services/resumableUpload.service';
 import { attachStagedUploads } from '../middlewares/stagedUpload.middleware';
 
@@ -21,7 +23,38 @@ const piece = (from: number, to: number) => Readable.from([bytes.subarray(from, 
 const range = (from: number, to: number) => `bytes ${from}-${to}/${bytes.length}`;
 
 afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));
-beforeEach(() => { limitBytes = 0; });
+
+/** A finished upload of `bytes`. */
+async function finished(fileName: string): Promise<string> {
+  const s = await startUpload('u1', { fileName, size: bytes.length, mimeType: 'video/mp4' });
+  await appendChunk('u1', s.id, range(0, 19), piece(0, 19));
+  return s.id;
+}
+
+/** Run the final-call middleware as a route would; `answer` is the route's response. */
+async function finalize(body: Record<string, unknown>, route = 'POST /api/materials', field: 'file' | 'files' = 'file') {
+  const [method, url] = route.split(' ');
+  const req: any = { user: { id: 'u1' }, body, method, baseUrl: url, path: '' };
+  let sent: { status: number; body: unknown } | undefined;
+  let answered = () => {};
+  const res: any = {
+    statusCode: 200,
+    status(code: number) { this.statusCode = code; return this; },
+    json(b: unknown) { sent = { status: this.statusCode, body: b }; answered(); return this; },
+  };
+  let reachedRoute = false;
+  // Settles when the middleware passes on to the route, refuses (next(err)), or answers itself (a replay).
+  await new Promise<void>((resolve, reject) => {
+    answered = resolve;
+    attachStagedUploads(field)(req, res, (err?: unknown) => { if (err) reject(err); else { reachedRoute = true; resolve(); } });
+  });
+  answered = () => {};
+  return {
+    req, reachedRoute, get sent() { return sent; },
+    answer: (status: number, b: unknown) => res.status(status).json(b),
+  };
+}
+beforeEach(() => { limitBytes = 0; storageMax = null; });
 
 describe('resumable material uploads', () => {
   it('assembles a file from pieces and resumes from what arrived', async () => {
@@ -74,23 +107,80 @@ describe('resumable material uploads', () => {
     expect(() => cancelUpload('u2', s.id)).toThrow('Upload not found');
   });
 
-  it('hands only a finished upload to the upload route, as the file multer would have made', async () => {
-    const s = await startUpload('u1', { fileName: 'handoff.mp4', size: bytes.length, mimeType: 'video/mp4' });
-    await appendChunk('u1', s.id, range(0, 9), piece(0, 9));
-    expect(() => stagedFile('u1', s.id, 'file')).toThrow('not finished');
-    await appendChunk('u1', s.id, range(10, 19), piece(10, 19));
+  it('hands the route a copy of a finished upload, shaped like the file multer would have made', async () => {
+    const id = await finished('handoff.mp4');
+    const partial = await startUpload('u1', { fileName: 'half.mp4', size: bytes.length, mimeType: 'video/mp4' });
+    await appendChunk('u1', partial.id, range(0, 9), piece(0, 9));
+    await expect(finalize({ uploadId: partial.id })).rejects.toThrow('not finished');
 
-    const listeners: Record<string, () => void> = {};
-    const req: any = { user: { id: 'u1' }, body: { uploadId: s.id } };
-    const res: any = { once: (event: string, fn: () => void) => { listeners[event] = fn; } };
-    await new Promise<void>((resolve, reject) => attachStagedUploads('file')(req, res, (err?: unknown) => (err ? reject(err) : resolve())));
-    expect(req.file).toMatchObject({ originalname: 'handoff.mp4', mimetype: 'video/mp4', size: 20, path: partPath(s.id) });
-    expect(req.file.filename).toMatch(/\.mp4$/);
+    const call = await finalize({ uploadId: id });
+    expect(call.req.file).toMatchObject({ originalname: 'handoff.mp4', mimetype: 'video/mp4', size: 20 });
+    expect(call.req.file.filename).toMatch(/\.mp4$/);
+    expect(call.req.file.path).not.toBe(partPath(id));
+    expect(fs.readFileSync(call.req.file.path).equals(bytes)).toBe(true);
+  });
 
-    // Storage moved the bytes into place: the session is forgotten once the response is sent.
-    fs.renameSync(partPath(s.id), path.join(tmp, 'stored.mp4'));
-    listeners.finish();
-    expect(() => uploadStatus('u1', s.id)).toThrow('Upload not found');
+  it('after a successful save the staged bytes are released and a retried call gets the same answer', async () => {
+    const id = await finished('saved.mp4');
+    const call = await finalize({ uploadId: id });
+    fs.renameSync(call.req.file.path, path.join(tmp, 'stored-1.mp4')); // storage takes the hand-off copy
+    call.answer(201, { success: true, data: { id: 'material-1' } });
+    expect(fs.existsSync(partPath(id))).toBe(false);
+    // The browser never saw the answer: the upload reports itself complete, and the retry
+    // gets the saved answer without reaching the route (no second material).
+    expect(uploadStatus('u1', id)).toMatchObject({ complete: true });
+    const retry = await finalize({ uploadId: id });
+    expect(retry.reachedRoute).toBe(false);
+    expect(retry.sent).toEqual({ status: 201, body: { success: true, data: { id: 'material-1' } } });
+    // The same upload cannot be saved a second time through another route.
+    await expect(finalize({ uploadId: id }, 'POST /api/materials/x/replace')).rejects.toThrow('already been saved');
+  });
+
+  it('a failed save keeps the staged bytes, even after storage consumed its copy, so a retry needs no re-upload', async () => {
+    const id = await finished('retry.mp4');
+    const call = await finalize({ uploadId: id });
+    fs.renameSync(call.req.file.path, path.join(tmp, 'stored-2.mp4')); // storage succeeded …
+    call.answer(500, { success: false, error: { message: 'database unavailable' } }); // … the record did not
+    expect(fs.readFileSync(partPath(id)).equals(bytes)).toBe(true);
+    const retry = await finalize({ uploadId: id });
+    expect(retry.reachedRoute).toBe(true);
+    expect(fs.readFileSync(retry.req.file.path).equals(bytes)).toBe(true);
+    retry.answer(201, { success: true });
+  });
+
+  it('removes a hand-off copy the route did not consume', async () => {
+    const id = await finished('refused.mp4');
+    const call = await finalize({ uploadId: id });
+    call.answer(400, { success: false, error: { message: 'duplicate name' } });
+    expect(fs.existsSync(call.req.file.path)).toBe(false);
+    expect(fs.existsSync(partPath(id))).toBe(true);
+  });
+
+  it('in a bulk upload, a refused file stays ready to retry while the saved ones are released', async () => {
+    const ok = await finished('ok.mp4');
+    const bad = await finished('dup.mp4');
+    const call = await finalize({ uploadIds: [ok, bad] }, 'POST /api/materials/bulk', 'files');
+    call.answer(200, { success: true, data: { uploaded: 1, failed: 1, errors: [{ fileName: 'dup.mp4', error: 'duplicate name' }] } });
+    expect(fs.existsSync(partPath(ok))).toBe(false);
+    expect(fs.existsSync(partPath(bad))).toBe(true);
+    // Chosen again on its own, the refused file goes to the route again.
+    const again = await finalize({ uploadIds: [bad] }, 'POST /api/materials/bulk', 'files');
+    expect(again.reachedRoute).toBe(true);
+    again.answer(200, { success: true, data: { uploaded: 1, failed: 0, errors: [] } });
+    expect(fs.existsSync(partPath(bad))).toBe(false);
+  });
+
+  it('refuses a second save while the first is still running, and never cleans it up meanwhile', async () => {
+    const id = await finished('busy.mp4');
+    const call = await finalize({ uploadId: id });
+    expect(isFinalizing(id)).toBe(true);
+    await expect(finalize({ uploadId: id })).rejects.toMatchObject({ statusCode: 409 });
+    expect(() => cancelUpload('u1', id)).toThrow('being saved');
+    removeStaleSessions(Date.now() + RESUMABLE_STALE_MS + 1000);
+    expect(fs.existsSync(partPath(id))).toBe(true);
+    expect(fs.existsSync(call.req.file.path)).toBe(true);
+    call.answer(201, { success: true });
+    expect(isFinalizing(id)).toBe(false);
   });
 
   it('leaves a direct multipart upload untouched', async () => {
@@ -99,11 +189,13 @@ describe('resumable material uploads', () => {
     expect(req.file.originalname).toBe('direct.pdf');
   });
 
-  it('keeps a session whose final call failed, and discards it after a day untouched', async () => {
+  it('discards an untouched session after a day, and sweeps on a timer as well as on new uploads', async () => {
     const s = await startUpload('u1', { fileName: 'stale.mp4', size: bytes.length, mimeType: 'video/mp4' });
-    releaseIfStored(s.id); // the bytes are still staged, so nothing is forgotten
     expect(uploadStatus('u1', s.id).id).toBe(s.id);
     removeStaleSessions(Date.now() + RESUMABLE_STALE_MS + 1000);
     expect(() => uploadStatus('u1', s.id)).toThrow('Upload not found');
+    const timer = startResumableCleanup();
+    expect(timer.hasRef()).toBe(false); // never keeps the process alive
+    clearInterval(timer);
   });
 });

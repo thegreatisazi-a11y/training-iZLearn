@@ -19,6 +19,12 @@ export interface AuthUser {
   availableRoles: Array<{ id: string; name: string }>;
   /** Permissions of the selected role only. */
   permissions: PermissionMatrix;
+  /**
+   * Set when the user must choose a new password first ('reset' by an administrator, or
+   * 'expired'). Until then the API answers only the change-password, sign-out, lock and
+   * profile calls.
+   */
+  passwordChangeRequired: 'reset' | 'expired' | null;
 }
 
 export interface AccessTokenPayload {

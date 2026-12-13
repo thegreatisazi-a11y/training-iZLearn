@@ -5,7 +5,9 @@ import { runDueReminderCheck } from './processors/dueReminder.processor';
 import { runAdSync } from './processors/adSync.processor';
 import { runBackupJob } from './processors/backup.processor';
 import { auditContext } from '../utils/auditContext';
-import { getConfig, getBool } from '../services/systemConfig.service';
+import { getConfig, getBool, getTimezone, configEvents } from '../services/systemConfig.service';
+import { isValidCron } from '@izlearn/shared';
+import type { Queue } from 'bull';
 import { logger } from '../config/logger';
 import { restoreMaintenanceActive } from '../services/restoreMaintenance.service';
 import { resumeRestoreJobs } from '../services/restoreJobs.service';
@@ -43,20 +45,57 @@ export async function startJobs(): Promise<void> {
   } catch (error) {
     logger.error('Background scheduling unavailable', { err: (error as Error).message });
   }
+
+  // A saved schedule, on/off switch or time zone applies at once, not at the next restart.
+  configEvents.removeListener('changed', onConfigChanged);
+  configEvents.on('changed', onConfigChanged);
 }
 
+const SCHEDULE_KEYS = new Set(['ldap.enabled', 'ldap.sync_cron', 'backup.auto_enabled', 'backup.cron_expression', 'system.timezone']);
+
+function onConfigChanged(keys: string[]): void {
+  if (!keys.some((k) => SCHEDULE_KEYS.has(k)) || restoreMaintenanceActive()) return;
+  scheduleRepeatableJobs().catch((err) => logger.error('Rescheduling background jobs failed', { err: (err as Error).message }));
+}
+
+/**
+ * Make `queue` run exactly one repeatable job, on `cron` in `tz` — or none when `cron` is
+ * null. Bull keys a repeatable job by its cron, so adding a new schedule never replaced
+ * the old one: after a change and a restart both ran (two backups a night), and switching
+ * automatic backups off left the old schedule in Redis, still running. Every existing
+ * repeatable job of the queue is removed first.
+ */
+async function setSchedule(queue: Queue, cron: string | null, tz: string, data: object = {}): Promise<void> {
+  for (const job of await queue.getRepeatableJobs()) await queue.removeRepeatableByKey(job.key);
+  if (cron) await queue.add(data, { repeat: { cron, tz }, removeOnComplete: true, removeOnFail: 50 });
+}
+
+/** A stored cron that is not valid (saved before validation existed) falls back to the default. */
+async function cronSetting(key: string, fallback: string): Promise<string> {
+  const value = (await getConfig(key)).trim();
+  if (isValidCron(value)) return value;
+  logger.warn(`System Configuration ${key} is not a valid cron expression; using "${fallback}".`, { value });
+  return fallback;
+}
+
+/**
+ * (Re)register every scheduled job from the current settings, in the configured time zone
+ * (the containers run on UTC, so "01:00" used to mean 06:30 IST). Safe to call repeatedly.
+ */
 export async function scheduleRepeatableJobs() {
   try {
-    const ldapCron = (await getConfig('ldap.sync_cron')) || '0 2 * * *';
-    await adSyncQueue.add({}, { repeat: { cron: ldapCron }, removeOnComplete: true, removeOnFail: 50 });
-    await refresherQueue.add({}, { repeat: { cron: '0 3 * * *' }, removeOnComplete: true, removeOnFail: 50 });
-    await dueReminderQueue.add({}, { repeat: { cron: '0 6 * * *' }, removeOnComplete: true, removeOnFail: 50 });
-
-    if (await getBool('backup.auto_enabled')) {
-      const backupCron = (await getConfig('backup.cron_expression')) || '0 1 * * *';
-      await backupQueue.add({ triggeredBy: 'SYSTEM' }, { repeat: { cron: backupCron }, removeOnComplete: true, removeOnFail: 50 });
-    }
-    logger.info('Background jobs registered.');
+    const tz = await getTimezone();
+    // The directory sync runs only while Active Directory sign-in is on.
+    await setSchedule(adSyncQueue, (await getBool('ldap.enabled')) ? await cronSetting('ldap.sync_cron', '0 2 * * *') : null, tz);
+    await setSchedule(refresherQueue, '0 3 * * *', tz);
+    await setSchedule(dueReminderQueue, '0 6 * * *', tz);
+    await setSchedule(
+      backupQueue,
+      (await getBool('backup.auto_enabled')) ? await cronSetting('backup.cron_expression', '0 1 * * *') : null,
+      tz,
+      { triggeredBy: 'SYSTEM' },
+    );
+    logger.info('Background jobs registered.', { tz });
   } catch (err) {
     logger.error('Failed to schedule repeatable jobs', { err: (err as Error).message });
     throw err;

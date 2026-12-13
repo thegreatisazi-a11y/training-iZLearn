@@ -6,7 +6,7 @@ import { CloneCourseDialog } from '@/components/common/CloneCourseDialog';
 import { MultiSelect } from '@/components/common/MultiSelect';
 import DOMPurify from 'dompurify';
 import { questionType, trainingType, type QuestionType } from '@izlearn/shared';
-import { toDateInput, todayInput } from '@/lib/format';
+import { toDateInput, todayInput, personLabel } from '@/lib/format';
 import { formatDateTime } from '@/lib/format';
 import { InlineFileViewer } from '@/components/common/InlineFileViewer';
 import { PageHeader } from '@/components/common/PageHeader';
@@ -207,6 +207,7 @@ export default function TopicDetailPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const qc = useQueryClient();
   const can = useAuthStore((s) => s.hasPermission);
+  const defaultQuestionCount = useAuthStore((s) => s.settings.defaultQuestionCount);
   const canEdit = can('courseManagement', 'edit');
   const canArchive = can('courseManagement', 'archive');
   // Publish / Unpublish / Publish changes are the Publish toggle (courseManagement:approve),
@@ -321,7 +322,7 @@ export default function TopicDetailPage() {
     queryFn: () => svc.topics.formLookups(),
     enabled: editTopicOpen,
   });
-  const editUserOpts = (editLookups.data?.signatories ?? []).map((u) => ({ value: u.id, label: `${u.fullName} (${u.employeeId})` }));
+  const editUserOpts = (editLookups.data?.signatories ?? []).map((u) => ({ value: u.id, label: `${personLabel(u.fullName, u.employeeId)}` }));
   const editDesigOpts = (editLookups.data?.functionalRoles ?? []).map((d) => ({ value: d.id, label: d.displayName }));
   // Preserve an already-selected legacy/inactive type when editing unrelated fields.
   const baseEditTypes = (editLookups.data?.trainingTypes ?? []).map((t) => ({ value: t.code, label: t.displayName }));
@@ -1616,7 +1617,7 @@ export default function TopicDetailPage() {
             <Input type="number" min={0} max={100} value={editTopicForm.passingScorePercent} disabled={!editTopicForm.requiresAssessment} onChange={(e) => setEditTopicForm((f) => ({ ...f, passingScorePercent: e.target.value }))} />
           </Field>
           <Field label="Max Attempts" required={editTopicForm.requiresAssessment}><Input type="number" min={1} value={editTopicForm.maxAttempts} disabled={!editTopicForm.requiresAssessment} onChange={(e) => setEditTopicForm((f) => ({ ...f, maxAttempts: e.target.value }))} /></Field>
-          <Field label="Question Limit"><Input type="number" min={1} value={editTopicForm.questionLimit} disabled={!editTopicForm.requiresAssessment} onChange={(e) => setEditTopicForm((f) => ({ ...f, questionLimit: e.target.value }))} placeholder="default" /></Field>
+          <Field label="Question Limit"><Input type="number" min={1} value={editTopicForm.questionLimit} disabled={!editTopicForm.requiresAssessment} onChange={(e) => setEditTopicForm((f) => ({ ...f, questionLimit: e.target.value }))} placeholder={`default (${defaultQuestionCount})`} /></Field>
         </div>
         {/* CR-T9: structured signatories (User · Prepared/Reviewed/Approved · Date) — auto-completed on publish, they don't take the course. */}
         <div className="mt-2">

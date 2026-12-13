@@ -1,0 +1,73 @@
+# Build and test on the Node.js version the app ships with (package.json engines: 26.x,
+# Docker base images: node:26). The security audit (security-audit.yml) only installs and
+# audits dependencies; this workflow proves the code still compiles and its tests pass.
+#
+# npm WORKSPACES monorepo: one root package-lock.json, so install at the root. The shared
+# package is built first because backend and frontend both import @izlearn/shared.
+
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend typecheck, tests and build (Node 26)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies (root workspaces)
+        run: npm ci
+
+      - name: Build shared package
+        run: npm run build -w shared
+
+      # Generates the Prisma client, which the typecheck and tests need. No database is
+      # used: the unit tests mock Prisma. The Docker integration setup is not a *.test.ts
+      # file, so jest never picks it up here.
+      - name: Build backend (prisma generate + tsc)
+        run: npm run build -w backend
+
+      - name: Run backend tests
+        run: npm run test -w backend
+
+  frontend:
+    name: Frontend typecheck, tests and build (Node 26)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies (root workspaces)
+        run: npm ci
+
+      - name: Build shared package
+        run: npm run build -w shared
+
+      - name: Run frontend tests
+        run: npm run test -w frontend
+
+      # tsc -b (typecheck) followed by the production Vite build.
+      - name: Build frontend
+        run: npm run build -w frontend

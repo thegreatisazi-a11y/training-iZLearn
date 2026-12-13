@@ -143,7 +143,10 @@ export default function MyTrainingsPage() {
     { key: 'duration', header: 'Duration', sortKey: 'durationMinutes', render: (r) => (r.topic?.durationMinutes ? `${r.topic.durationMinutes} min` : '—') },
     { key: 'version', header: 'Version', sortKey: 'version', render: (r) => `v${r.topicVersion ?? r.topic?.currentVersion ?? '—'}` },
     { key: 'status', header: 'Status', sortKey: 'status', render: (r) => <Badge tone={STATUS_TONE[r.status] ?? 'default'}>{r.status.replace(/_/g, ' ')}</Badge> },
-    { key: 'due', header: 'Due', sortKey: 'dueDate', render: (r) => formatDate(r.dueDate) },
+    { key: 'due', header: 'Due', sortKey: 'dueDate', render: (r) => (r.status === 'COMPLETED' && r.refresherDueDate
+      // A completed course with a refresher interval is due again on this date.
+      ? <span className="text-purple-700">Refresher {formatDate(r.refresherDueDate)}</span>
+      : formatDate(r.dueDate)) },
     {
       key: 'actions',
       header: '',

@@ -32,9 +32,10 @@ it('replaces tokens and cached data on a role switch, preserving the refresh tok
 });
 it('recovers the current role after receiving a stale-role response without replaying a mutation', async () => {
   useAuthStore.getState().setUser(roleUser('trainer')); tokenStore.set('old-access', 'refresh-token');
-  const get = vi.spyOn(api, 'get').mockRejectedValueOnce({ response: { status: 409, data: { error: { code: 'ROLE_CHANGED' } } } }).mockResolvedValueOnce({ data: { data: roleUser('supervisor') } });
+  const get = vi.spyOn(api, 'get').mockRejectedValueOnce({ response: { status: 409, data: { error: { code: 'ROLE_CHANGED' } } } }).mockResolvedValueOnce({ data: { data: roleUser('supervisor') } })
+    .mockResolvedValueOnce({ data: { data: { timezone: 'Asia/Kolkata', sessionTimeoutMinutes: 15, passwordMinLength: 8, defaultQuestionCount: 10 } } });
   const post = vi.spyOn(api, 'post').mockResolvedValue({ data: { data: { accessToken: 'new-access', roleContext: 'supervisor-context' } } });
   await useAuthStore.getState().loadMe();
-  expect(get).toHaveBeenCalledTimes(2); expect(post).toHaveBeenCalledWith('/auth/refresh', { refreshToken: 'refresh-token' });
+  expect(get.mock.calls.filter(([url]) => url === '/auth/me')).toHaveLength(2); expect(post).toHaveBeenCalledWith('/auth/refresh', { refreshToken: 'refresh-token' });
   expect(useAuthStore.getState().user?.activeRoleName).toBe('supervisor');
 });

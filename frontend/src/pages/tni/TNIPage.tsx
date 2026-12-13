@@ -19,7 +19,7 @@ import { toast } from '@/store/uiStore';
 import { apiError } from '@/lib/axios';
 import { printDocument, downloadDocumentPdf } from '@/lib/printDocument';
 import { svc } from '@/services';
-import { formatDateTime } from '@/lib/format';
+import { formatDateTime, personLabel } from '@/lib/format';
 
 interface TNI {
   id: string;
@@ -276,7 +276,7 @@ export default function TNIPage() {
   const { data: courses } = useQuery({ queryKey: ['lookups', 'tni', 'courses'], queryFn: () => svc.lookups.courses('tni'), enabled: canCreate });
   const userOptions = (people ?? []).map((u) => ({
     value: u.id,
-    label: `${u.fullName} (${u.employeeId})${u.department ? ` · ${u.department}` : ''}`,
+    label: `${personLabel(u.fullName, u.employeeId)}${u.department ? ` · ${u.department}` : ''}`,
   }));
   const topicOptions = (courses ?? []).map((t) => ({ value: t.id, label: `${t.code} – ${t.title}` }));
 

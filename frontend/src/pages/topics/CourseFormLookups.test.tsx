@@ -13,6 +13,7 @@ vi.mock('@/components/common/InlineFileViewer', () => ({ InlineFileViewer: () =>
 vi.mock('@/store/authStore', () => ({ useAuthStore: (select: any) => select({
   user: { id: 'employee', windowsUsername: 'trainer', roleNames: ['Trainee', 'Trainer'] },
   hasPermission: (module: string) => module === 'courseManagement',
+  settings: { defaultQuestionCount: 10 },
 }) }));
 vi.mock('@/services', () => ({ svc: {
   topics: { list: vi.fn().mockResolvedValue({ data: [], meta: { page: 1, pageSize: 20, total: 0 } }), get: vi.fn().mockResolvedValue({

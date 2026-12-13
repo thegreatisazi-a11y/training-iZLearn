@@ -1,23 +1,21 @@
 import { prisma } from '../config/prisma';
-import { clearLock } from '../config/redis';
 import { verifyRefreshToken, signAccessToken } from '../utils/jwtUtils';
 import { comparePassword } from '../utils/passwordUtils';
 import { auditContext } from '../utils/auditContext';
 import { getAuthPolicy } from '../services/systemConfig.service';
-import { isSessionActive } from '../services/session.service';
+import { isSessionActive, setSessionLocked } from '../services/session.service';
 import * as ldap from '../services/ldap.service';
 import { unlock } from '../services/auth.service';
 import { buildAuthUser } from '../middlewares/auth.middleware';
 
 jest.mock('../config/prisma', () => ({ prisma: { user: { findFirst: jest.fn(), update: jest.fn() } } }));
-jest.mock('../config/redis', () => ({ clearLock: jest.fn() }));
 jest.mock('../utils/jwtUtils', () => ({ verifyRefreshToken: jest.fn(), signAccessToken: jest.fn() }));
 jest.mock('../utils/passwordUtils', () => ({ comparePassword: jest.fn() }));
 jest.mock('../utils/auditContext', () => ({
   auditContext: { setActor: jest.fn(), runWithoutAudit: jest.fn((work: () => unknown) => work()) },
 }));
 jest.mock('../services/systemConfig.service', () => ({ getAuthPolicy: jest.fn() }));
-jest.mock('../services/session.service', () => ({ isSessionActive: jest.fn() }));
+jest.mock('../services/session.service', () => ({ isSessionActive: jest.fn(), setSessionLocked: jest.fn() }));
 jest.mock('../services/ldap.service', () => ({ isEnabled: jest.fn(), authenticate: jest.fn() }));
 jest.mock('../services/auditTrail.service', () => ({ recordEvent: jest.fn() }));
 jest.mock('../middlewares/auth.middleware', () => ({ buildAuthUser: jest.fn() }));
@@ -51,14 +49,14 @@ describe('unlock an existing session', () => {
     await expect(unlock('refresh-token', 'JDOE', 'correct-password')).resolves.toEqual({ accessToken: 'new-access-token' });
     expect(isSessionActive).toHaveBeenCalledWith('user-1', 'session-1');
     expect(comparePassword).toHaveBeenCalledWith('correct-password', 'hash');
-    expect(clearLock).toHaveBeenCalledWith('user-1', 'session-1');
+    expect(setSessionLocked).toHaveBeenCalledWith('user-1', 'session-1', false);
     expect(signAccessToken).toHaveBeenCalledWith('user-1', 'session-1', expect.objectContaining({ activeRoleId: 'role-1', roleContext: 'role-context' }));
   });
 
   it('requires full login when the refresh token has expired', async () => {
     jest.mocked(verifyRefreshToken).mockImplementation(() => { throw new Error('expired'); });
     await expect(unlock('expired-token', 'jdoe', 'password')).rejects.toMatchObject({ statusCode: 401, code: 'SESSION_EXPIRED' });
-    expect(clearLock).not.toHaveBeenCalled();
+    expect(setSessionLocked).not.toHaveBeenCalled();
   });
 
   it('requires full login when the session has ended', async () => {
@@ -70,7 +68,7 @@ describe('unlock an existing session', () => {
   it('rejects credentials for a different username', async () => {
     await expect(unlock('refresh-token', 'other-user', 'password')).rejects.toMatchObject({ statusCode: 401 });
     expect(comparePassword).not.toHaveBeenCalled();
-    expect(clearLock).not.toHaveBeenCalled();
+    expect(setSessionLocked).not.toHaveBeenCalled();
   });
 
   it('applies the account lockout policy to a wrong password', async () => {
@@ -81,7 +79,7 @@ describe('unlock an existing session', () => {
       where: { id: 'user-1' },
       data: { failedLoginAttempts: 0, lockedUntil: expect.any(Date) },
     });
-    expect(clearLock).not.toHaveBeenCalled();
+    expect(setSessionLocked).not.toHaveBeenCalled();
   });
 
   it('uses directory authentication when LDAP is enabled', async () => {

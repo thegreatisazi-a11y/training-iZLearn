@@ -13,6 +13,7 @@ import { svc, downloadBlob, filenameFromResponse } from '@/services';
 import { printPdfBlob } from '@/lib/print';
 import { apiError } from '@/lib/axios';
 import { toast } from '@/store/uiStore';
+import { personLabel } from '@/lib/format';
 
 interface ReportResult {
   title: string;
@@ -53,7 +54,7 @@ export default function ReportsPage() {
   const filtersQ = useQuery({ queryKey: ['reports', 'filters'], queryFn: () => svc.lookups.reportFilters() });
   const f = filtersQ.data;
   const topicOpts = useMemo(() => (f?.courses ?? []).map((t) => ({ value: t.id, label: `${t.code} ${t.title}`.trim() })), [f]);
-  const userOpts = useMemo(() => (f?.people ?? []).map((u) => ({ value: u.id, label: `${u.fullName} (${u.employeeId})${u.isActive ? '' : ' · Inactive'}` })), [f]);
+  const userOpts = useMemo(() => (f?.people ?? []).map((u) => ({ value: u.id, label: `${personLabel(u.fullName, u.employeeId)}${u.isActive ? '' : ' · Inactive'}` })), [f]);
   const deptOpts = useMemo(() => (f?.departments ?? []).map((d) => ({ value: d.id, label: d.name })), [f]);
   const locOpts = useMemo(() => (f?.locations ?? []).map((l) => ({ value: l.id, label: l.name })), [f]);
   const desigOpts = useMemo(() => (f?.designations ?? []).map((d) => ({ value: d.id, label: d.name })), [f]);

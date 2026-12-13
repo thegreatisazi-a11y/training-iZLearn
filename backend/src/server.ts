@@ -6,6 +6,7 @@ import { verifyAuditTrigger } from './middlewares/auditTrail.middleware';
 import { ensureDir } from './utils/fileUtils';
 import { createApp } from './app';
 import { startJobs, stopJobs } from './jobs';
+import { startResumableCleanup } from './services/resumableUpload.service';
 import { getBool, getList } from './services/systemConfig.service';
 
 function ensureStorageDirs() {
@@ -73,6 +74,8 @@ async function main() {
   });
 
   await startJobs();
+  // Hourly sweep of abandoned resumable uploads (in-process, so it works without Redis).
+  startResumableCleanup();
 
   const shutdown = async (signal: string) => {
     logger.info(`${signal} received — shutting down gracefully.`);

@@ -54,7 +54,7 @@ function renderCertificateHtml(c: CertContext): string {
       <div class="meta"><strong>${escapeHtml(c.orgName)}</strong></div>
       <h1>${heading}</h1>
       <div class="meta">This is to certify that</div>
-      <div class="name">${escapeHtml(c.fullName)} (${escapeHtml(c.employeeId)})</div>
+      <div class="name">${escapeHtml(c.fullName)}${c.employeeId ? ` (${escapeHtml(c.employeeId)})` : ''}</div>
       <div class="meta">has successfully completed the training</div>
       <div class="meta"><strong>${escapeHtml(c.topicTitle)}</strong> &nbsp;[${escapeHtml(c.topicCode)}]${c.topicVersion !== null ? ` &nbsp;<span style="color:#666;">Version ${c.topicVersion}</span>` : ''}</div>
       ${c.score !== null ? `<div class="meta">Score achieved: <strong>${c.score}%</strong></div>` : ''}

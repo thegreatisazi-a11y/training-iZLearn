@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type { AxiosError } from 'axios';
 import { api, tokenStore } from '../lib/axios';
 import { useAuthStore } from './authStore';
+import { queryClient } from '../lib/queryClient';
 
 export class SessionExpiredError extends Error {
   constructor() {
@@ -39,6 +40,8 @@ export const useSessionStore = create<SessionState>((set) => ({
       const res = await api.post('/auth/unlock', { refreshToken, windowsUsername, password });
       tokenStore.set(res.data.data.accessToken);
       set({ locked: false });
+      // Screens whose requests were refused (423) while locked load again now.
+      void queryClient.invalidateQueries();
     } catch (error) {
       const code = (error as AxiosError<{ error?: { code?: string } }>).response?.data?.error?.code;
       if (code === 'SESSION_EXPIRED') {

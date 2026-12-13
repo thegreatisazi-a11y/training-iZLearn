@@ -12,7 +12,12 @@ import { uploadBackupBundle } from '../middlewares/backupUpload.middleware';
 import { errorHandler } from '../middlewares/errorHandler.middleware';
 import { asyncHandler } from '../utils/response';
 
-jest.mock('../config/prisma', () => ({ prisma: { systemConfig: { findMany: jest.fn(), upsert: jest.fn() } } }));
+jest.mock('../config/prisma', () => {
+  // Settings are saved with their audit rows in one transaction.
+  const prisma: any = { systemConfig: { findMany: jest.fn(), upsert: jest.fn() }, auditTrail: { create: jest.fn() } };
+  prisma.$transaction = jest.fn(async (work: (tx: unknown) => unknown) => work(prisma));
+  return { prisma };
+});
 jest.mock('../config/env', () => ({ env: { storage: { tmp: '' } } }));
 jest.mock('../config/logger', () => ({ logger: { error: jest.fn() } }));
 

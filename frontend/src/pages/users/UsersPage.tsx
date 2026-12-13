@@ -20,6 +20,7 @@ import { toast } from '@/store/uiStore';
 import { api, apiError } from '@/lib/axios';
 import { svc, downloadBlob, filenameFromResponse } from '@/services';
 import { printDocument, downloadDocumentPdf } from '@/lib/printDocument';
+import { personLabel } from '@/lib/format';
 
 interface UserRow {
   id: string;
@@ -273,7 +274,7 @@ export default function UsersPage() {
   const supervisorOptions = (excludeId?: string): SearchOption[] =>
     (managers.data ?? [])
       .filter((u) => u.id !== excludeId && u.isActive)
-      .map((u) => ({ value: u.id, label: `${u.fullName} (${u.employeeId})`, sublabel: u.department ?? undefined }));
+      .map((u) => ({ value: u.id, label: `${personLabel(u.fullName, u.employeeId)}`, sublabel: u.department ?? undefined }));
 
   const actionMutation = useMutation({
     mutationFn: ({ action, id, body }: { action: ActionKind; id: string; body: unknown }) => svc.users[action](id, body),

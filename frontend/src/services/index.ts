@@ -441,6 +441,10 @@ export const svc = {
   systemConfig: {
     list: () => data(api.get('/system-config')),
     update: (body: unknown) => data(api.patch('/system-config', body)),
+    /** The organisation logo as a data: URI (for the preview), or '' when none is set. */
+    logo: () => data(api.get('/system-config/logo')),
+    /** Upload (`dataUrl` of a PNG/JPEG) or remove (`dataUrl: ''`) the logo; e-signed with a reason. */
+    updateLogo: (body: unknown) => data(api.put('/system-config/logo', body)),
     // Module 10: notification & email-template settings.
     listNotifications: () => data(api.get('/system-config/notifications')),
     updateNotification: (type: string, body: unknown) => data(api.patch(`/system-config/notifications/${type}`, body)),

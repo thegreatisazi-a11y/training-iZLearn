@@ -6,6 +6,7 @@ import { contentTypeForExt } from '../utils/fileUtils';
 import { streamDownload } from '../utils/fileDownload';
 import { sendVideoRange } from '../utils/videoRangeResponse';
 import { prisma } from '../config/prisma';
+import { materialLockedForUser } from '../utils/trainingAccess';
 import { getBool } from '../services/systemConfig.service';
 import * as svc from '../services/trainingMaterial.service';
 import * as viewSvc from '../services/materialView.service';
@@ -178,11 +179,8 @@ async function assertVideoAccess(req: Request) {
   if (material.isInstruction) return material;
   const topic = await prisma.trainingTopic.findFirst({ where: { id: material.topicId }, select: { status: true } });
   if (!topic || topic.status !== 'PUBLISHED') throw AppError.forbidden('This material is not currently available.');
-  if (await getBool('material.lock_after_completion', false)) {
-    const completed = await prisma.trainingAssignment.findFirst({
-      where: { userId: req.user!.id, topicId: material.topicId, isDeleted: false, status: 'COMPLETED' },
-    });
-    if (completed) throw AppError.forbidden('Access to this material is locked after you have completed the training.');
+  if (await materialLockedForUser(req.user!.id, material.topicId)) {
+    throw AppError.forbidden('Access to this material is locked after you have completed the training.');
   }
   return material;
 }
@@ -241,13 +239,8 @@ export const download = asyncHandler(async (req: Request, res: Response) => {
       }
       // CR-33: optional workflow lock — once the trainee has COMPLETED this course's
       // training, material access is revoked (enable via material.lock_after_completion).
-      if (await getBool('material.lock_after_completion', false)) {
-        const completed = await prisma.trainingAssignment.findFirst({
-          where: { userId: req.user!.id, topicId: material.topicId, isDeleted: false, status: 'COMPLETED' },
-        });
-        if (completed) {
-          throw AppError.forbidden('Access to this material is locked after you have completed the training.');
-        }
+      if (await materialLockedForUser(req.user!.id, material.topicId)) {
+        throw AppError.forbidden('Access to this material is locked after you have completed the training.');
       }
     }
   }
@@ -278,13 +271,8 @@ export const viewPdf = asyncHandler(async (req: Request, res: Response) => {
       if (!parentTopic || parentTopic.status !== 'PUBLISHED') {
         throw AppError.forbidden('This material is not currently available.');
       }
-      if (await getBool('material.lock_after_completion', false)) {
-        const completed = await prisma.trainingAssignment.findFirst({
-          where: { userId: req.user!.id, topicId: material.topicId, isDeleted: false, status: 'COMPLETED' },
-        });
-        if (completed) {
-          throw AppError.forbidden('Access to this material is locked after you have completed the training.');
-        }
+      if (await materialLockedForUser(req.user!.id, material.topicId)) {
+        throw AppError.forbidden('Access to this material is locked after you have completed the training.');
       }
     }
   }

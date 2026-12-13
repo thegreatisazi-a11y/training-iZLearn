@@ -9,7 +9,8 @@ import { generateTopicCode } from '../utils/certificateNumber';
 import { generateStoredName } from '../utils/fileUtils';
 import { startOfDay, formatDateIso } from '../utils/dateUtils';
 import * as storage from './storage.service';
-import { signFromRequest } from './eSignature.service';
+import { recordSignature, signFromRequest, verifyRequestSignature } from './eSignature.service';
+import { auditedTransaction, sanitizeForAudit, type AuditEntryInput } from '../middlewares/auditTrail.middleware';
 import { snapshotVersion } from './topicVersionHistory.service';
 import { notifyCourseRevised, notifyTrainingAssigned } from './notification.service';
 import { carryNotRequiredAssignmentsToRevision } from './assignment.service';
@@ -148,25 +149,37 @@ export async function getTopic(id: string, canManage = true) {
  * course; roles no longer selected are marked Not-Required. Idempotent — safe to re-run.
  * Does NOT write back to the course, so it never loops with the reverse (TNI → course) sync.
  */
-export async function syncTniRequirementsFromTopic(topicId: string, designationIds: unknown, createdBy: string) {
+// Inside a transaction (`db` = a transaction client) the audit middleware is suspended, so
+// the caller passes `audits` and writes those rows in the same transaction.
+export async function syncTniRequirementsFromTopic(
+  topicId: string,
+  designationIds: unknown,
+  createdBy: string,
+  db: Prisma.TransactionClient = prisma,
+  audits?: AuditEntryInput[],
+) {
   const ids = Array.from(
     new Set((Array.isArray(designationIds) ? designationIds : []).filter((d): d is string => typeof d === 'string' && !!d)),
   );
   for (const designationId of ids) {
-    const existing = await prisma.tniRequirement.findFirst({ where: { designationId, topicId } });
+    const existing = await db.tniRequirement.findFirst({ where: { designationId, topicId } });
     if (existing) {
       if (!existing.isRequired || existing.isDeleted) {
-        await prisma.tniRequirement.update({ where: { id: existing.id }, data: { isRequired: true, isDeleted: false } });
+        const updated = await db.tniRequirement.update({ where: { id: existing.id }, data: { isRequired: true, isDeleted: false } });
+        audits?.push({ action: 'UPDATE', entityType: 'TniRequirement', entityId: updated.id, oldValue: sanitizeForAudit(existing), newValue: sanitizeForAudit(updated) });
       }
     } else {
-      await prisma.tniRequirement.create({ data: { designationId, topicId, isRequired: true, createdBy } });
+      const created = await db.tniRequirement.create({ data: { designationId, topicId, isRequired: true, createdBy } });
+      audits?.push({ action: 'CREATE', entityType: 'TniRequirement', entityId: created.id, newValue: sanitizeForAudit(created) });
     }
   }
   // Roles previously required for this course but no longer selected → Not Required.
-  await prisma.tniRequirement.updateMany({
-    where: { topicId, isDeleted: false, isRequired: true, designationId: { notIn: ids } },
-    data: { isRequired: false },
-  });
+  const stale = { topicId, isDeleted: false, isRequired: true, designationId: { notIn: ids } };
+  const changed = audits ? await db.tniRequirement.findMany({ where: stale, select: { id: true } }) : [];
+  await db.tniRequirement.updateMany({ where: stale, data: { isRequired: false } });
+  if (audits && changed.length) {
+    audits.push({ action: 'UPDATE', entityType: 'TniRequirement', entityId: null, newValue: { isRequired: false, recordIds: changed.map((r) => r.id) } });
+  }
 }
 
 /**
@@ -693,13 +706,19 @@ async function markSignatoriesComplete(topicId: string, actorId: string) {
  * a bundle would push it to that bundle's learners.
  *
  * E-signed (Approved): the copy is a new controlled record. The source is unchanged.
+ *
+ * All or nothing. The signature is verified first, then the files are copied, and only then
+ * is the course written — together with its materials, questions, TNI rows, the signature
+ * and every audit row — in ONE transaction. If any step fails, the transaction writes
+ * nothing and the copied files are deleted, so a failure never leaves a half-built draft
+ * and a retry starts clean.
  */
 export async function cloneTopic(id: string, input: { title?: string }, req: Request) {
   const src = await prisma.trainingTopic.findFirst({ where: { id, isDeleted: false } });
   if (!src) throw AppError.notFound('Course not found');
 
-  // Check every file BEFORE anything is created or signed, so a missing file refuses the
-  // clone cleanly instead of leaving a half-copied draft behind.
+  // Check every file BEFORE anything is copied or signed, so a missing file refuses the
+  // clone cleanly.
   const materials = await prisma.trainingMaterial.findMany({
     where: { topicId: src.id, isDeleted: false, isStaged: false, isCurrentVersion: true, isObsolete: false },
   });
@@ -708,9 +727,30 @@ export async function cloneTopic(id: string, input: { title?: string }, req: Req
       throw AppError.conflict(`Material "${m.originalFileName}" is missing from storage, so the course cannot be cloned.`);
     }
   }
+  // The live, active question set (no staged edits/adds, no pending removals).
+  const questions = await prisma.question.findMany({
+    where: { topicId: src.id, isDeleted: false, isActive: { not: false }, isStaged: { not: true }, pendingRemoval: { not: true } },
+  });
 
-  await signFromRequest(req, 'TrainingTopic', id, 'Approved');
+  // Wrong signature credentials refuse the clone before any file is copied.
+  const signer = await verifyRequestSignature(req, 'Approved');
   const actorId = req.user!.id;
+
+  // Copy each file to its own new object, so archiving or replacing a file on one course
+  // never affects the other. On any failure, remove what was already copied.
+  const copies: { source: (typeof materials)[number]; storedFileName: string; destKey: string }[] = [];
+  const removeCopies = () => Promise.all(copies.map((c) => storage.removeObject(c.destKey).catch(() => undefined)));
+  try {
+    for (const m of materials) {
+      const storedFileName = generateStoredName(m.originalFileName);
+      const destKey = `materials/${storedFileName}`;
+      await storage.copyObject(m.filePath, destKey);
+      copies.push({ source: m, storedFileName, destKey });
+    }
+  } catch (err) {
+    await removeCopies();
+    throw err;
+  }
 
   // generateTopicCode is sequence-based; skip past any code already taken so a deleted or
   // revised course can never cause a unique-key collision.
@@ -718,92 +758,102 @@ export async function cloneTopic(id: string, input: { title?: string }, req: Req
   while (await prisma.trainingTopic.findUnique({ where: { topicCode: generateTopicCode(sequence) } })) sequence++;
   const topicCode = generateTopicCode(sequence);
 
-  const created = await prisma.trainingTopic.create({
-    data: {
-      topicCode,
-      // The course number / SOP number identify the SOURCE document; the author sets the
-      // copy's own numbers before publishing.
-      topicNumber: null,
-      sopNumber: null,
-      title: input.title?.trim() || `Copy of ${src.title}`,
-      description: src.description,
-      trainingType: src.trainingType,
-      trainingTypes: (src.trainingTypes ?? [src.trainingType]) as Prisma.InputJsonValue,
-      status: 'DRAFT',
-      departmentId: src.departmentId,
-      designationId: src.designationId,
-      designationIds: (src.designationIds ?? []) as Prisma.InputJsonValue,
-      roleId: src.roleId,
-      roleIds: (src.roleIds ?? []) as Prisma.InputJsonValue,
-      requiresAssessment: src.requiresAssessment,
-      assessmentTimeMinutes: src.assessmentTimeMinutes,
-      signatoryUserIds: (src.signatoryUserIds ?? []) as Prisma.InputJsonValue,
-      signatories: (src.signatories ?? []) as Prisma.InputJsonValue,
-      sequenceIndex: null,
-      durationMinutes: src.durationMinutes,
-      passingScorePercent: src.passingScorePercent,
-      maxAttempts: src.maxAttempts,
-      questionLimit: src.questionLimit,
-      randomizeQuestions: src.randomizeQuestions,
-      showExplanations: src.showExplanations,
-      blockAfterMaxAttempts: src.blockAfterMaxAttempts,
-      refresherIntervalMonths: src.refresherIntervalMonths,
-      materialViewSeconds: src.materialViewSeconds,
-      // Dates are author-controlled for the new document; never inherited.
-      effectiveDate: null,
-      reviewDate: null,
-      currentVersion: 1,
-      createdBy: actorId,
-    },
-  });
+  try {
+    return await auditedTransaction(prisma, async (tx) => {
+      const audits: AuditEntryInput[] = [];
+      const signature = await recordSignature(tx, signer, 'TrainingTopic', id);
+      audits.push(signature.audit);
 
-  // Current, live materials only — each file is physically copied, so archiving or
-  // replacing a file on one course never affects the other.
-  for (const m of materials) {
-    const storedFileName = generateStoredName(m.originalFileName);
-    const destKey = `materials/${storedFileName}`;
-    await storage.copyObject(m.filePath, destKey);
-    await prisma.trainingMaterial.create({
-      data: {
-        topicId: created.id,
-        originalFileName: m.originalFileName,
-        storedFileName,
-        filePath: destKey,
-        fileType: m.fileType,
-        fileSize: m.fileSize,
-        requiredViewSeconds: m.requiredViewSeconds,
-        version: 1,
-        isCurrentVersion: true,
-        createdBy: actorId,
-      },
+      const created = await tx.trainingTopic.create({
+        data: {
+          topicCode,
+          // The course number / SOP number identify the SOURCE document; the author sets the
+          // copy's own numbers before publishing.
+          topicNumber: null,
+          sopNumber: null,
+          title: input.title?.trim() || `Copy of ${src.title}`,
+          description: src.description,
+          trainingType: src.trainingType,
+          trainingTypes: (src.trainingTypes ?? [src.trainingType]) as Prisma.InputJsonValue,
+          status: 'DRAFT',
+          departmentId: src.departmentId,
+          designationId: src.designationId,
+          designationIds: (src.designationIds ?? []) as Prisma.InputJsonValue,
+          roleId: src.roleId,
+          roleIds: (src.roleIds ?? []) as Prisma.InputJsonValue,
+          requiresAssessment: src.requiresAssessment,
+          assessmentTimeMinutes: src.assessmentTimeMinutes,
+          signatoryUserIds: (src.signatoryUserIds ?? []) as Prisma.InputJsonValue,
+          signatories: (src.signatories ?? []) as Prisma.InputJsonValue,
+          sequenceIndex: null,
+          durationMinutes: src.durationMinutes,
+          passingScorePercent: src.passingScorePercent,
+          maxAttempts: src.maxAttempts,
+          questionLimit: src.questionLimit,
+          randomizeQuestions: src.randomizeQuestions,
+          showExplanations: src.showExplanations,
+          blockAfterMaxAttempts: src.blockAfterMaxAttempts,
+          refresherIntervalMonths: src.refresherIntervalMonths,
+          materialViewSeconds: src.materialViewSeconds,
+          // Dates are author-controlled for the new document; never inherited.
+          effectiveDate: null,
+          reviewDate: null,
+          currentVersion: 1,
+          createdBy: actorId,
+        },
+      });
+      audits.push({ action: 'CREATE', entityType: 'TrainingTopic', entityId: created.id, newValue: { ...(sanitizeForAudit(created) as object), clonedFromTopicId: src.id } });
+
+      for (const c of copies) {
+        const material = await tx.trainingMaterial.create({
+          data: {
+            topicId: created.id,
+            originalFileName: c.source.originalFileName,
+            storedFileName: c.storedFileName,
+            filePath: c.destKey,
+            fileType: c.source.fileType,
+            fileSize: c.source.fileSize,
+            requiredViewSeconds: c.source.requiredViewSeconds,
+            version: 1,
+            isCurrentVersion: true,
+            createdBy: actorId,
+          },
+        });
+        audits.push({ action: 'CREATE', entityType: 'TrainingMaterial', entityId: material.id, newValue: sanitizeForAudit(material) });
+      }
+
+      for (const q of questions) {
+        const question = await tx.question.create({
+          data: {
+            topicId: created.id,
+            topicVersion: 1,
+            questionText: q.questionText,
+            questionType: q.questionType,
+            options: q.options === null ? null : (q.options as Prisma.InputJsonValue),
+            correctAnswer: q.correctAnswer as Prisma.InputJsonValue,
+            explanation: q.explanation,
+            helpText: q.helpText,
+            isMandatory: q.isMandatory,
+            ...(q.shuffleOptions != null ? { shuffleOptions: q.shuffleOptions } : {}),
+            createdBy: actorId,
+          },
+        });
+        audits.push({ action: 'CREATE', entityType: 'Question', entityId: question.id, newValue: sanitizeForAudit(question) });
+      }
+
+      // Same TNI requirement sync a newly created course gets.
+      await syncTniRequirementsFromTopic(
+        created.id, (src.designationIds as string[] | null) ?? (src.designationId ? [src.designationId] : []), actorId, tx, audits,
+      );
+      return {
+        result: { ...created, clonedFromTopicId: src.id, materialCount: copies.length, questionCount: questions.length },
+        audits,
+      };
     });
+  } catch (err) {
+    await removeCopies();
+    throw err;
   }
-
-  // The live, active question set (no staged edits/adds, no pending removals).
-  const questions = await prisma.question.findMany({
-    where: { topicId: src.id, isDeleted: false, isActive: { not: false }, isStaged: { not: true }, pendingRemoval: { not: true } },
-  });
-  for (const q of questions) {
-    await prisma.question.create({
-      data: {
-        topicId: created.id,
-        topicVersion: 1,
-        questionText: q.questionText,
-        questionType: q.questionType,
-        options: q.options === null ? null : (q.options as Prisma.InputJsonValue),
-        correctAnswer: q.correctAnswer as Prisma.InputJsonValue,
-        explanation: q.explanation,
-        helpText: q.helpText,
-        isMandatory: q.isMandatory,
-        ...(q.shuffleOptions != null ? { shuffleOptions: q.shuffleOptions } : {}),
-        createdBy: actorId,
-      },
-    });
-  }
-
-  // Same TNI requirement sync a newly created course gets.
-  await syncTniRequirementsFromTopic(created.id, (src.designationIds as string[] | null) ?? (src.designationId ? [src.designationId] : []), actorId);
-  return { ...created, clonedFromTopicId: src.id, materialCount: materials.length, questionCount: questions.length };
 }
 
 /**
