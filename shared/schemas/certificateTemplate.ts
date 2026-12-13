@@ -125,7 +125,10 @@ export interface CertificatePlaceholderData {
   orgName: string;
 }
 
-/** Sample data used for the live preview / preview PDF. */
+/**
+ * Sample data used for the live preview / preview PDF. `orgName` is only a stand-in: both
+ * previews replace it with System Configuration → Organisation name, as issued certificates do.
+ */
 export const SAMPLE_CERT_DATA: CertificatePlaceholderData = {
   employeeName: 'Jordan Sample',
   employeeId: 'EMP-1024',
@@ -135,7 +138,7 @@ export const SAMPLE_CERT_DATA: CertificatePlaceholderData = {
   completionDate: '03/06/2026',
   score: '92',
   certificateNumber: 'CERT-20260603-AB12CD34',
-  orgName: 'izLearn Pharmaceuticals',
+  orgName: 'Your Organisation',
 };
 
 // The renderer is fed both validated form input (narrow enums, `undefined` for

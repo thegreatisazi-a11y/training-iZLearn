@@ -27,7 +27,7 @@ export interface AuthUser {
 
 /** Used until GET /system-config/public answers (and if it cannot be reached). */
 export const DEFAULT_PUBLIC_SETTINGS: PublicSystemSettings = {
-  timezone: 'Asia/Kolkata', sessionTimeoutMinutes: 15, passwordMinLength: 8, defaultQuestionCount: 10,
+  timezone: 'Asia/Kolkata', sessionTimeoutMinutes: 15, passwordMinLength: 8, defaultQuestionCount: 10, orgName: '',
 };
 
 /** Load the settings the browser must follow; dates switch to the configured zone at once. */

@@ -84,7 +84,10 @@ const EMPTY_FORM: CertificateTemplateInput = {
 };
 
 function LivePreview({ form }: { form: Partial<CertificateTemplateInput> }) {
-  const html = renderCertificateTemplateHtml(form, SAMPLE_CERT_DATA);
+  // The organisation name an issued certificate would carry (System Configuration), not a
+  // made-up sample, so the name and the blank-watermark fallback preview truthfully.
+  const orgName = useAuthStore((s) => s.settings.orgName);
+  const html = renderCertificateTemplateHtml(form, { ...SAMPLE_CERT_DATA, orgName: orgName || SAMPLE_CERT_DATA.orgName });
   // Render at the true page dimensions (A4 at ~96dpi) and scale to fit, so the preview
   // matches the downloaded PDF's proportions/layout — not an arbitrary iframe box.
   const portrait = form.orientation === 'PORTRAIT';
@@ -362,7 +365,7 @@ function TemplateForm({
 
       <div className="grid grid-cols-2 gap-4">
         <Field label="Watermark Text (optional)">
-          <Input placeholder="Leave blank to use org name" value={form.watermarkText ?? ''} onChange={(e) => set('watermarkText', e.target.value)} />
+          <Input placeholder="Leave blank to use the organisation name" value={form.watermarkText ?? ''} onChange={(e) => set('watermarkText', e.target.value)} />
         </Field>
         <Field label="Border Width (px)">
           <Input type="number" min={0} max={40} value={form.borderWidth ?? 6} onChange={(e) => set('borderWidth', Number(e.target.value))} />

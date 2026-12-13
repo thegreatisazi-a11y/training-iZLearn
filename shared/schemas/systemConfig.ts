@@ -288,4 +288,6 @@ export interface PublicSystemSettings {
   sessionTimeoutMinutes: number;
   passwordMinLength: number;
   defaultQuestionCount: number;
+  /** org.name, for on-screen previews of what is printed (e.g. the certificate designer). */
+  orgName: string;
 }

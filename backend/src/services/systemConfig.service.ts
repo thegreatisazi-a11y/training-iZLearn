@@ -207,6 +207,7 @@ export async function getPublicSettings(): Promise<PublicSystemSettings> {
     sessionTimeoutMinutes: auth.sessionTimeoutMinutes,
     passwordMinLength: (await getPasswordPolicy()).minLength,
     defaultQuestionCount: Math.max(1, await getNumber('assessment.default_question_count', 10)),
+    orgName: await getConfig('org.name'),
   };
 }
 
