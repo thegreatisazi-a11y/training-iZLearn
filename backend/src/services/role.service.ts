@@ -288,7 +288,12 @@ export async function saveRoleDefault(id: string, req: Request) {
  */
 export function restorableDefault(role: { defaultPermissions: unknown; factoryKey: string | null }):
   { source: 'saved' | 'factory'; matrix: PermissionMatrix } | null {
-  if (role.defaultPermissions) return { source: 'saved', matrix: role.defaultPermissions as PermissionMatrix };
+  // A snapshot may predate a release that retired keys: those grant nothing, so drop them
+  // (canonical form) rather than refuse the restore as "Unknown permission". Rights that
+  // MOVED to a new key are converted by that release's migration (e.g. migrateSavedDefaults).
+  if (role.defaultPermissions) {
+    return { source: 'saved', matrix: canonicalRoleMatrix(role.defaultPermissions as Record<string, Record<string, boolean>>) as unknown as PermissionMatrix };
+  }
   const f = factoryMatrix(role.factoryKey);
   return f ? { source: 'factory', matrix: f as PermissionMatrix } : null;
 }

@@ -105,6 +105,16 @@ describe('Save as Default / Restore Default', () => {
     expect(db.role.update.mock.calls[0][0].data.permissions.courseManagement.view).toBe(true);
   });
 
+  it('restores a snapshot holding a retired key instead of refusing it as unknown', async () => {
+    db.role.findFirst.mockResolvedValue({ id: 'r', isSystem: false, permissions: {}, defaultPermissions: { reports: { view: true }, jobDescription: { edit: true } } });
+    const editor = { ...roleEditor, reports: { view: true } };
+    const r = await restoreRoleDefault('r', req(editor));
+    expect(r.restoredFrom).toBe('saved');
+    const saved = db.role.update.mock.calls[0][0].data.permissions;
+    expect(saved.reports.view).toBe(true);
+    expect(saved.jobDescription).not.toHaveProperty('edit');
+  });
+
   it('409 when a custom role has no default', async () => {
     db.role.findFirst.mockResolvedValue({ id: 'r', isSystem: false, factoryKey: null, permissions: {}, defaultPermissions: null });
     await expect(restoreRoleDefault('r', req(roleEditor))).rejects.toMatchObject({ statusCode: 409 });

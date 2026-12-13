@@ -3,7 +3,8 @@ import { canonicalRoleMatrix, deriveLegacyFlags, requiresOf } from '@izlearn/sha
 
 /**
  * JD, CV and Users permission split (13-Dec-2026). Two one-time, marker-guarded steps that carry
- * every existing role over WITHOUT losing or gaining access:
+ * every existing role over WITHOUT losing access (the one deliberate gain: a department-scoped
+ * Users role also reaches its own direct reports in other departments — see step 2):
  *
  * 1. `migrateJdTemplatesModule` — JD templates moved out of Job Descriptions into their own
  *    module, `jdTemplates`. Each role gets the template rights it had: "View Team JDs &
@@ -71,7 +72,10 @@ export function splitChangeScopes(current: Matrix): { next: Matrix; changes: str
   // department is its own toggle. A role that saw its department keeps seeing it.
   if (users.view === true && users.view_all !== true && !('view_department' in users)) {
     users.view_department = true;
-    changes.push('granted userManagement:view_department (View Users used to show the own department)');
+    // NOTE: View Department Users = own department PLUS direct reports, so a role that only
+    // saw its department now also sees its direct reports who sit in another department
+    // (a deliberate, narrow widening of the team / department / organisation design).
+    changes.push('granted userManagement:view_department (View Users used to show the own department; it now also includes direct reports in other departments)');
   }
   // Each action used to reach whatever View / View All showed: keep that reach.
   for (const action of USER_ACTIONS) {
@@ -168,6 +172,45 @@ export async function migrateSystemRoleNewKeys(prisma: PrismaClient): Promise<vo
       await audit(tx, role.id, before, next, 'JD / CV / Users permission split: the built-in administrator role holds every new toggle', modules);
     }
     await tx.systemConfig.create({ data: { key: SYSTEM_ROLE_NEW_KEYS_MARKER, value: 'done', updatedBy: 'SYSTEM', description: 'Built-in administrator role given every toggle added by the JD / CV / Users split' } });
+  });
+}
+
+/**
+ * 4. `migrateSavedDefaults` — "Save as Default" snapshots (`Role.defaultPermissions`) were
+ *    left on the old catalog by steps 1–3, so restoring one failed ("Unknown permission:
+ *    jobDescription:create") or would have dropped the new "All" / "Department" toggles.
+ *    Each pre-split snapshot gets exactly the conversion its role's live matrix got. A
+ *    snapshot saved after the split already has `jdTemplates` and every key explicit, so it
+ *    is left as it is.
+ */
+export const SAVED_DEFAULTS_MARKER = 'migration.split_saved_defaults_v1';
+
+export function convertSavedDefault(snapshot: Matrix, isSystem: boolean): Matrix {
+  if (snapshot.jdTemplates) return snapshot; // saved after the split
+  let next: Matrix = { ...snapshot, jdTemplates: templateFlagsFrom(snapshot.jobDescription) };
+  next = splitChangeScopes(next).next;
+  if (isSystem) next = withAllSplitKeys(next).next;
+  return next;
+}
+
+export async function migrateSavedDefaults(prisma: PrismaClient): Promise<void> {
+  await prisma.$transaction(async (tx) => {
+    if (await tx.systemConfig.findUnique({ where: { key: SAVED_DEFAULTS_MARKER } })) return;
+    const roles = await tx.role.findMany({ where: { isDeleted: false } });
+    for (const role of roles) {
+      if (!role.defaultPermissions) continue;
+      const before = role.defaultPermissions as unknown as Matrix;
+      const after = convertSavedDefault(before, role.isSystem);
+      if (after === before) continue;
+      await tx.role.update({ where: { id: role.id }, data: { defaultPermissions: after as Prisma.InputJsonValue } });
+      await tx.auditTrail.create({ data: {
+        userId: 'SYSTEM', userFullName: 'System', action: 'PERMISSION_CHANGE', entityType: 'Role', entityId: role.id,
+        oldValue: { defaultPermissions: before as Prisma.InputJsonValue },
+        newValue: { defaultPermissions: after as Prisma.InputJsonValue },
+        reasonForChange: 'JD / CV / Users permission split: saved default converted to the new toggles, as the live permissions were',
+      } });
+    }
+    await tx.systemConfig.create({ data: { key: SAVED_DEFAULTS_MARKER, value: 'done', updatedBy: 'SYSTEM', description: 'Saved role defaults converted for the JD / CV / Users permission split' } });
   });
 }
 

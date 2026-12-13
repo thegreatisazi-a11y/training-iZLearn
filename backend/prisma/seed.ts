@@ -16,7 +16,7 @@ import { PrismaClient, Prisma } from '@prisma/client';
 import bcrypt from 'bcrypt';
 import { clearBootstrapEmployeeId } from './builtInAdmin';
 import { migrateJdWorkflowPermissions } from './jdWorkflowPermissions';
-import { migrateChangeScopes, migrateJdTemplatesModule, migrateSystemRoleNewKeys } from './jdPermissionSplit';
+import { migrateChangeScopes, migrateJdTemplatesModule, migrateSavedDefaults, migrateSystemRoleNewKeys } from './jdPermissionSplit';
 import { migratePermissionCatalogV2 } from './permissionCatalogV2';
 import { migratePermissionCatalogV2ClosureFix } from './permissionCatalogV2ClosureFix';
 import { backfillMissingFlags } from './backfillMissingFlags';
@@ -275,6 +275,7 @@ export async function runReleaseMigrations(): Promise<void> {
     await migratePermissionCatalogV2ClosureFix(prisma);
     await migrateChangeScopes(prisma);
     await migrateSystemRoleNewKeys(prisma);
+    await migrateSavedDefaults(prisma);
     return;
   }
   const liveRoles = await prisma.role.findMany({ where: { isDeleted: false } });
@@ -477,6 +478,7 @@ export async function runReleaseMigrations(): Promise<void> {
   await migratePermissionCatalogV2ClosureFix(prisma);
   await migrateChangeScopes(prisma);
   await migrateSystemRoleNewKeys(prisma);
+  await migrateSavedDefaults(prisma);
 }
 
 async function bootstrapMastersAndAdmin(systemRoleId: string): Promise<void> {

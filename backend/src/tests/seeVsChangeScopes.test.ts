@@ -2,8 +2,9 @@ import type { PrismaClient } from '@prisma/client';
 import type { Request } from 'express';
 import { FACTORY_ROLE_DEFINITIONS, factoryMatrix, unmetDependencies } from '@izlearn/shared';
 import {
-  CHANGE_SCOPES_MARKER, JD_TEMPLATES_MARKER, SPLIT_NEW_KEYS, SYSTEM_ROLE_NEW_KEYS_MARKER,
-  migrateChangeScopes, migrateJdTemplatesModule, migrateSystemRoleNewKeys, splitChangeScopes, templateFlagsFrom,
+  CHANGE_SCOPES_MARKER, JD_TEMPLATES_MARKER, SAVED_DEFAULTS_MARKER, SPLIT_NEW_KEYS, SYSTEM_ROLE_NEW_KEYS_MARKER,
+  convertSavedDefault, migrateChangeScopes, migrateJdTemplatesModule, migrateSavedDefaults, migrateSystemRoleNewKeys,
+  splitChangeScopes, templateFlagsFrom,
 } from '../../prisma/jdPermissionSplit';
 import { reviewCV } from '../services/cv.service';
 import { prisma } from '../config/prisma';
@@ -85,7 +86,7 @@ describe('seeing versus changing: carrying existing roles over', () => {
     expect(next.cv.review_all).toBe(false);
     expect(next.userManagement.edit_all).toBe(false);
     expect(next.userManagement.view_department).toBe(true);
-    expect(changes).toContain('granted userManagement:view_department (View Users used to show the own department)');
+    expect(changes).toContain('granted userManagement:view_department (View Users used to show the own department; it now also includes direct reports in other departments)');
     expect(next.userManagement.edit_department).toBe(true);
     expect(changes).toContain('granted userManagement:edit_department (it used to reach the own department)');
   });
@@ -137,6 +138,36 @@ describe('the built-in administrator role holds every new toggle', () => {
   it('the factory Super Admin already holds every toggle', () => {
     const sa = factoryMatrix(FACTORY_ROLE_DEFINITIONS.find((d) => d.grants === 'all')!.factoryKey)!;
     for (const [mod, keys] of Object.entries(SPLIT_NEW_KEYS)) for (const key of keys) expect(sa[mod][key]).toBe(true);
+  });
+});
+
+describe('saved defaults are converted like the live permissions', () => {
+  it('moves template rights, adds the reach-preserving toggles and drops retired keys', () => {
+    const old = { jobDescription: { view: true, view_all: true, assign: true, create: true, edit: true }, team: { view: true }, userManagement: { view: true, edit: true } };
+    const next = convertSavedDefault(old, false);
+    expect(next.jdTemplates).toMatchObject({ view: true, create: true, edit: true });
+    expect(next.jobDescription).toMatchObject({ assign_all: true });
+    expect(next.jobDescription).not.toHaveProperty('create');
+    expect(next.userManagement).toMatchObject({ view_department: true, edit_department: true });
+    expect(unmetDependencies(next)).toEqual([]);
+  });
+
+  it('leaves a snapshot saved after the split untouched, and runs once', async () => {
+    const after = { jdTemplates: { view: true }, jobDescription: { view: true, view_all: true, assign: true, assign_all: false } };
+    expect(convertSavedDefault(after, true)).toBe(after);
+    const roles = [
+      { id: 'old', isSystem: false, permissions: {}, defaultPermissions: { jobDescription: { view: true, edit: true } } },
+      { id: 'new', isSystem: false, permissions: {}, defaultPermissions: after },
+      { id: 'none', isSystem: false, permissions: {}, defaultPermissions: null },
+    ];
+    const { tx, client } = fakeDb(roles);
+    await migrateSavedDefaults(client);
+    expect((roles[0].defaultPermissions as any).jdTemplates.edit).toBe(true);
+    expect(roles[1].defaultPermissions).toBe(after);
+    expect(tx.role.update).toHaveBeenCalledTimes(1);
+    expect(tx.systemConfig.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ key: SAVED_DEFAULTS_MARKER }) }));
+    await migrateSavedDefaults(client);
+    expect(tx.role.update).toHaveBeenCalledTimes(1);
   });
 });
 
