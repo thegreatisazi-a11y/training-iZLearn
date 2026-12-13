@@ -239,8 +239,13 @@ export type FinalizeStart =
   | { files: Express.Multer.File[]; requestKey: string };
 
 /**
- * Begin the final call for `ids` on route `route`. Either the stored answer of an earlier,
- * successful identical call (replay), or multer-shaped files pointing at hand-off copies.
+ * Begin the final call for `ids` on route `route` (which names the destination too, e.g. the
+ * course). Either the stored answer of an earlier, successful identical call (replay), or
+ * multer-shaped files pointing at hand-off copies.
+ *
+ * An answer is replayed only if it saved at least one of the files. When every file was
+ * refused (storage down, say) nothing was saved, so the same batch is tried again instead
+ * of being told the old failure forever.
  */
 export function beginFinalize(userId: string, ids: string[], fieldname: string, route: string): FinalizeStart {
   const requestKey = `${route}|${[...ids].sort().join(',')}`;
@@ -250,7 +255,7 @@ export function beginFinalize(userId: string, ids: string[], fieldname: string, 
     if (finalizing.has(s.id)) throw AppError.conflict(`"${s.fileName}" is already being saved. Try again in a moment.`);
   }
   const saved = sessions.filter((s) => s.saved);
-  if (saved.length === sessions.length && saved.every((s) => s.saved!.requestKey === requestKey)) {
+  if (saved.length === sessions.length && saved.every((s) => s.saved!.requestKey === requestKey) && saved.some(isSaved)) {
     return { replay: { status: saved[0].saved!.status, body: saved[0].saved!.body } };
   }
   const done = sessions.find(isSaved);

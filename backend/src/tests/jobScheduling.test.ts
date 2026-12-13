@@ -32,6 +32,8 @@ jest.mock('../config/logger', () => ({ logger: { info: jest.fn(), warn: jest.fn(
 
 import { scheduleRepeatableJobs, startJobs } from '../jobs';
 import { configEvents } from '../services/systemConfig.service';
+import { runBackupJob } from '../jobs/processors/backup.processor';
+import { runAdSync } from '../jobs/processors/adSync.processor';
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
@@ -67,6 +69,48 @@ describe('scheduled jobs follow System Configuration', () => {
     settings['backup.cron_expression'] = 'nightly';
     await scheduleRepeatableJobs();
     expect(queues.backupQueue.repeatables.map((r) => r.cron)).toEqual(['0 1 * * *']);
+  });
+
+  it('two quick saves cannot leave an old backup schedule behind', async () => {
+    // Make Redis slow to add, so the two updates would interleave if they ran side by side:
+    // the second would find nothing to remove while the first's add was still in flight.
+    const original = queues.backupQueue.add.getMockImplementation()!;
+    queues.backupQueue.add.mockImplementation(async function (this: any, ...args: [unknown, any]) {
+      await new Promise((r) => setTimeout(r, 10));
+      return original.apply(this, args);
+    });
+    const first = scheduleRepeatableJobs(); // still on
+    await new Promise((r) => setTimeout(r, 1)); // the first save has read "on" and is mid-update
+    settings['backup.auto_enabled'] = 'false';
+    const second = scheduleRepeatableJobs(); // switched off
+    await Promise.all([first, second]);
+    expect(queues.backupQueue.repeatables).toEqual([]);
+    queues.backupQueue.add.mockImplementation(original);
+  });
+
+  it('a scheduled run that no longer matches the settings does nothing; a run on demand always runs', async () => {
+    await startJobs();
+    const lastHandler = (q: { process: jest.Mock }) => q.process.mock.calls[q.process.mock.calls.length - 1][0];
+    const backup = lastHandler(queues.backupQueue) as (job: any) => Promise<unknown>;
+    const adSync = lastHandler(queues.adSyncQueue) as (job: any) => Promise<unknown>;
+    const scheduled = (cron: string, tz = 'Asia/Kolkata') => ({ data: { triggeredBy: 'SYSTEM' }, opts: { repeat: { cron, tz } }, queue: { name: 'backup' } });
+    jest.mocked(runBackupJob).mockClear();
+    jest.mocked(runAdSync).mockClear();
+
+    await backup(scheduled('0 1 * * *'));
+    expect(runBackupJob).toHaveBeenCalledTimes(1); // current schedule: runs
+    await backup(scheduled('30 23 * * *'));
+    await backup(scheduled('0 1 * * *', 'Europe/London'));
+    expect(runBackupJob).toHaveBeenCalledTimes(1); // an old schedule or time zone: skipped
+    settings['backup.auto_enabled'] = 'false';
+    await backup(scheduled('0 1 * * *'));
+    expect(runBackupJob).toHaveBeenCalledTimes(1); // switched off: skipped
+    await backup({ data: { triggeredBy: 'admin' }, opts: {} });
+    expect(runBackupJob).toHaveBeenCalledTimes(2); // "Back up now": always runs
+
+    settings['ldap.enabled'] = 'false';
+    await adSync(scheduled('0 2 * * *'));
+    expect(runAdSync).not.toHaveBeenCalled();
   });
 
   it('applies a saved change at once, without a restart', async () => {

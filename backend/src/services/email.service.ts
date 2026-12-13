@@ -35,8 +35,16 @@ export async function queueEmail(input: QueueEmailInput) {
   });
 
   // Enqueue the Bull job — but never let a down/unreachable Redis block the request.
-  // The EmailNotificationLog row above is the durable audit record; if Redis is
-  // unavailable the job is simply not scheduled (best-effort, per Module 10).
+  // The EmailNotificationLog row above is the durable audit record. If the job cannot be
+  // queued, no worker will ever send it, so the row says FAILED (with why) rather than
+  // staying QUEUED forever and looking like a message still on its way.
+  const notQueued = async (why: string) => {
+    logger.warn(`Email not sent: ${why}`, { logId: log.id });
+    await prisma.emailNotificationLog
+      .update({ where: { id: log.id }, data: { status: 'FAILED', errorMsg: `Not sent: ${why}` } })
+      .then((row) => Object.assign(log, row))
+      .catch(() => undefined);
+  };
   if (redisReady()) {
     const delay = input.scheduledAt ? Math.max(0, input.scheduledAt.getTime() - Date.now()) : 0;
     try {
@@ -46,10 +54,10 @@ export async function queueEmail(input: QueueEmailInput) {
         { attempts: 3, backoff: { type: 'exponential', delay: 5000 }, delay, removeOnComplete: 500, removeOnFail: 1000 },
       );
     } catch (err) {
-      logger.warn(`Email job not enqueued (Redis error): ${(err as Error).message}. Logged in DB as QUEUED.`);
+      await notQueued(`the email queue (Redis) refused it: ${errorText(err)}`);
     }
   } else {
-    logger.warn('Email job not enqueued: Redis unavailable. Logged in DB as QUEUED.');
+    await notQueued('the email queue (Redis) is unavailable.');
   }
   return log;
 }
@@ -95,11 +103,20 @@ export async function sendQueuedEmail(data: EmailJobData): Promise<void> {
     await tx.sendMail({ from, to: data.to, subject: data.subject, html: data.html });
     await prisma.emailNotificationLog.update({ where: { id: data.logId }, data: { status: 'SENT', sentAt: new Date() } });
   } catch (err) {
-    logger.error('Email send failed', { logId: data.logId, err: (err as Error).message });
+    logger.error('Email send failed', { logId: data.logId, err: errorText(err) });
     await prisma.emailNotificationLog.update({
       where: { id: data.logId },
-      data: { status: 'FAILED', errorMsg: (err as Error).message },
+      data: { status: 'FAILED', errorMsg: errorText(err) },
     });
     throw err;
   }
+}
+
+/**
+ * Something readable for the log. A refused connection (several addresses tried) arrives
+ * as an AggregateError with an empty message, which logged and stored just "".
+ */
+function errorText(err: unknown): string {
+  const e = err as { message?: string; code?: string; errors?: { message?: string }[] };
+  return e?.message || [e?.code, e?.errors?.map((x) => x?.message).filter(Boolean).join('; ')].filter(Boolean).join(': ') || String(err);
 }

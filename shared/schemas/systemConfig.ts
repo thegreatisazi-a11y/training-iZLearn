@@ -257,7 +257,7 @@ export function normalizeConfigValue(key: string, raw: string): string {
       return [...new Set(items)].join(',');
     }
     case 'image':
-      if (value && !/^https:\/\//i.test(value) && !/^branding\/logo\.(png|jpe?g)$/.test(value)) fail('upload an image, or enter an https:// address.');
+      if (value && !/^https:\/\//i.test(value) && !/^branding\/logo(?:-[0-9a-f-]{36})?\.(png|jpe?g)$/.test(value)) fail('upload an image, or enter an https:// address.');
       return value;
     default:
       return value;

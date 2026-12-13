@@ -27,10 +27,21 @@ describe('email templates', () => {
 describe('organisation logo', () => {
   const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
   it('stores a real PNG and renders it as a data: URI', async () => {
-    await expect(storeLogo(`data:image/png;base64,${png.toString('base64')}`)).resolves.toBe('branding/logo.png');
+    const key = await storeLogo(`data:image/png;base64,${png.toString('base64')}`);
+    expect(key).toMatch(/^branding\/logo-[0-9a-f-]{36}\.png$/);
     jest.mocked(storage.getBuffer).mockResolvedValue(png);
     forgetLogo();
+    await expect(resolveLogo(key)).resolves.toBe(`data:image/png;base64,${png.toString('base64')}`);
+    // The fixed key used before still prints.
+    forgetLogo();
     await expect(resolveLogo('branding/logo.png')).resolves.toBe(`data:image/png;base64,${png.toString('base64')}`);
+  });
+  it('stores every replacement under a new key, so it is always an audited setting change and never overwrites the logo in use', async () => {
+    jest.mocked(storage.putBuffer).mockClear();
+    const first = await storeLogo(`data:image/png;base64,${png.toString('base64')}`);
+    const second = await storeLogo(`data:image/png;base64,${png.toString('base64')}`);
+    expect(second).not.toBe(first);
+    expect(jest.mocked(storage.putBuffer).mock.calls.map((c) => c[0])).toEqual([first, second]);
   });
   it('refuses a file that only claims to be an image, or is too big', async () => {
     await expect(storeLogo(`data:image/png;base64,${Buffer.from('<svg onload=x>').toString('base64')}`)).rejects.toThrow('not a PNG or JPEG');

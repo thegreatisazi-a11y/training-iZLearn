@@ -7,7 +7,7 @@ import { runBackupJob } from './processors/backup.processor';
 import { auditContext } from '../utils/auditContext';
 import { getConfig, getBool, getTimezone, configEvents } from '../services/systemConfig.service';
 import { isValidCron } from '@izlearn/shared';
-import type { Queue } from 'bull';
+import type { Job, Queue } from 'bull';
 import { logger } from '../config/logger';
 import { restoreMaintenanceActive } from '../services/restoreMaintenance.service';
 import { resumeRestoreJobs } from '../services/restoreJobs.service';
@@ -26,8 +26,14 @@ export async function startJobs(): Promise<void> {
   emailQueue.process('send', 5, async (job) => runJob(() => sendQueuedEmail(job.data as EmailJobData)));
   refresherQueue.process(async () => runJob(() => runRefresherCheck()));
   dueReminderQueue.process(async () => runJob(() => runDueReminderCheck()));
-  adSyncQueue.process(async () => runJob(() => runAdSync()));
-  backupQueue.process(async (job) => runJob(() => runBackupJob(job.data as { triggeredBy?: string })));
+  adSyncQueue.process(async (job) => {
+    if (!(await scheduledRunStillWanted(job, 'ldap.enabled', 'ldap.sync_cron', '0 2 * * *'))) return;
+    return runJob(() => runAdSync());
+  });
+  backupQueue.process(async (job) => {
+    if (!(await scheduledRunStillWanted(job, 'backup.auto_enabled', 'backup.cron_expression', '0 1 * * *'))) return;
+    return runJob(() => runBackupJob(job.data as { triggeredBy?: string }));
+  });
 
   allQueues.forEach((q) =>
     q.on('failed', (job, err) => logger.error(`Job ${q.name}#${job?.id} failed`, { err: err.message })),
@@ -59,6 +65,21 @@ function onConfigChanged(keys: string[]): void {
 }
 
 /**
+ * A scheduled (repeatable) run checks the settings once more before it starts: if its switch
+ * is now off, or its schedule is no longer the configured one, it is a leftover of an
+ * earlier schedule and does nothing. A run started on demand (no repeat) always runs.
+ */
+async function scheduledRunStillWanted(job: Job, switchKey: string, cronKey: string, fallback: string): Promise<boolean> {
+  const repeat = (job.opts as { repeat?: { cron?: string; tz?: string } }).repeat;
+  if (!repeat) return true;
+  const wanted = (await getBool(switchKey))
+    && repeat.cron === (await cronSetting(cronKey, fallback))
+    && (!repeat.tz || repeat.tz === (await getTimezone()));
+  if (!wanted) logger.warn(`Skipped an outdated scheduled run of ${job.queue?.name ?? 'a job'}.`, { cron: repeat.cron, tz: repeat.tz });
+  return wanted;
+}
+
+/**
  * Make `queue` run exactly one repeatable job, on `cron` in `tz` — or none when `cron` is
  * null. Bull keys a repeatable job by its cron, so adding a new schedule never replaced
  * the old one: after a change and a restart both ran (two backups a night), and switching
@@ -81,8 +102,20 @@ async function cronSetting(key: string, fallback: string): Promise<string> {
 /**
  * (Re)register every scheduled job from the current settings, in the configured time zone
  * (the containers run on UTC, so "01:00" used to mean 06:30 IST). Safe to call repeatedly.
+ *
+ * Calls run one after another. Each is a remove-then-add in Redis; two quick saves used to
+ * run them interleaved, so the older one could add its schedule after the newer one had
+ * switched backups off. Each run reads the settings when it starts, so the last one always
+ * reflects the latest save.
  */
-export async function scheduleRepeatableJobs() {
+let scheduling: Promise<void> = Promise.resolve();
+export function scheduleRepeatableJobs(): Promise<void> {
+  const run = scheduling.then(registerSchedules);
+  scheduling = run.catch(() => undefined);
+  return run;
+}
+
+async function registerSchedules(): Promise<void> {
   try {
     const tz = await getTimezone();
     // The directory sync runs only while Active Directory sign-in is on.

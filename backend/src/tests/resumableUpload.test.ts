@@ -170,6 +170,31 @@ describe('resumable material uploads', () => {
     expect(fs.existsSync(partPath(bad))).toBe(false);
   });
 
+  it('when every file of a bulk upload was refused, a retry tries again instead of replaying the failure', async () => {
+    const a = await finished('down-a.mp4');
+    const b = await finished('down-b.mp4');
+    const body = { uploadIds: [a, b], topicId: 't1' };
+    const call = await finalize(body, 'POST /api/materials/bulk', 'files');
+    call.answer(200, { success: true, data: { uploaded: 0, failed: 2, errors: [{ fileName: 'down-a.mp4', error: 'storage unavailable' }, { fileName: 'down-b.mp4', error: 'storage unavailable' }] } });
+    expect(fs.existsSync(partPath(a)) && fs.existsSync(partPath(b))).toBe(true);
+    // Storage is back: the same batch reaches the route again.
+    const again = await finalize(body, 'POST /api/materials/bulk', 'files');
+    expect(again.reachedRoute).toBe(true);
+    again.answer(200, { success: true, data: { uploaded: 2, failed: 0, errors: [] } });
+    expect(fs.existsSync(partPath(a)) || fs.existsSync(partPath(b))).toBe(false);
+  });
+
+  it('never replays a saved answer for the same uploads sent to a different course', async () => {
+    const id = await finished('course.mp4');
+    const call = await finalize({ uploadIds: [id], topicId: 'course-A' }, 'POST /api/materials/bulk', 'files');
+    call.answer(200, { success: true, data: { uploaded: 1, failed: 0, errors: [] } });
+    // Same course: the saved answer again.
+    const same = await finalize({ uploadIds: [id], topicId: 'course-A' }, 'POST /api/materials/bulk', 'files');
+    expect(same.reachedRoute).toBe(false);
+    // Another course: refused, not answered with course A's result.
+    await expect(finalize({ uploadIds: [id], topicId: 'course-B' }, 'POST /api/materials/bulk', 'files')).rejects.toThrow('already been saved');
+  });
+
   it('refuses a second save while the first is still running, and never cleans it up meanwhile', async () => {
     const id = await finished('busy.mp4');
     const call = await finalize({ uploadId: id });

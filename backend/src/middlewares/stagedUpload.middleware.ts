@@ -22,7 +22,10 @@ export function attachStagedUploads(field: 'file' | 'files') {
     if (!ids.length) return next();
     if (ids.length > 50) throw AppError.badRequest('At most 50 files can be uploaded at once.');
 
-    const route = `${req.method} ${req.baseUrl}${req.path}`;
+    // The destination is part of the call: the same uploads sent to another course (topicId
+    // in the body) must not be answered with the result saved for the first one.
+    const target = typeof req.body?.topicId === 'string' ? req.body.topicId : '';
+    const route = `${req.method} ${req.baseUrl}${req.path}|topic=${target}`;
     const started = beginFinalize(req.user!.id, ids, field, route);
     if ('replay' in started) {
       res.status(started.replay.status).json(started.replay.body);
