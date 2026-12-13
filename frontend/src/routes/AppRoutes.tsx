@@ -81,9 +81,10 @@ export function AppRoutes() {
             <Route path="/my-trainings" element={<MyTrainingsPage />} />
             <Route path="/team" element={gate('team', 'view', <MyTeamPage />)} />
             <Route path="/team/:userId" element={gate('team', 'view', <TeamMemberPage />)} />
-            <Route path="/job-descriptions" element={gate('jobDescription', 'view', <JDPage />)} />
-            <Route path="/job-descriptions/templates/new" element={gate('jobDescription', 'create', <JDTemplateEditorPage />)} />
-            <Route path="/job-descriptions/templates/:id" element={gate('jobDescription', 'edit', <JDTemplateEditorPage />)} />
+            {/* One page, two modules: the JDs tab (Job Descriptions) and the Templates tab (JD Templates). */}
+            <Route path="/job-descriptions" element={<PermissionRoute module="jobDescription" action="view" anyOf={[['jdTemplates', 'view']]}><JDPage /></PermissionRoute>} />
+            <Route path="/job-descriptions/templates/new" element={gate('jdTemplates', 'create', <JDTemplateEditorPage />)} />
+            <Route path="/job-descriptions/templates/:id" element={gate('jdTemplates', 'edit', <JDTemplateEditorPage />)} />
             <Route path="/my-jd" element={<MyJobDescriptionPage />} />
             <Route path="/my-cv" element={<MyCVPage />} />
             <Route path="/team-cvs" element={gate('cv', 'view', <TeamCVsPage />)} />

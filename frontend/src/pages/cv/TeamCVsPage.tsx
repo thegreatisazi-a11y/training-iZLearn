@@ -109,7 +109,7 @@ export default function TeamCVsPage() {
   const pagedRows = sortedRows.slice((page - 1) * pageSize, page * pageSize);
   const { data: cvData, isLoading: cvLoading } = useQuery({
     queryKey: ['team-cv', viewUserId],
-    queryFn: () => svc.cv.user(viewUserId as string) as unknown as Promise<{ header: CvHeader; cv: CvData | null }>,
+    queryFn: () => svc.cv.user(viewUserId as string) as unknown as Promise<{ header: CvHeader; cv: CvData | null; canReview?: boolean }>,
     enabled: !!viewUserId,
   });
 
@@ -228,6 +228,7 @@ export default function TeamCVsPage() {
                 userId={viewUserId}
                 status={cvData.cv.status}
                 reviewComment={cvData.cv.reviewComment}
+                canReview={cvData.canReview}
                 onReviewed={() => {
                   qc.invalidateQueries({ queryKey: ['team-cvs'] });
                   qc.invalidateQueries({ queryKey: ['team-cv', viewUserId] });

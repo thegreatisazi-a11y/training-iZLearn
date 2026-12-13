@@ -3,7 +3,8 @@ import { prisma } from '../config/prisma';
 import { AppError } from '../utils/response';
 import type { AuthUser } from '../types';
 import type { Request } from 'express';
-import { hasOrgWideScope } from '../utils/accessScope';
+import { hasOrgWideScope, directReportIds } from '../utils/accessScope';
+import { hasPermission } from '../utils/permissions';
 import { assertInTeamScope } from '../utils/dataScope';
 import { signFromRequest } from './eSignature.service';
 import { auditContext } from '../utils/auditContext';
@@ -33,6 +34,19 @@ async function assertCvInScope(targetUserId: string, requester: AuthUser, messag
   if (!target) throw AppError.notFound('User not found');
   await assertInTeamScope(requester, 'cv', targetUserId, 'view', message);
 }
+
+/**
+ * Whom the requester may REVIEW: everyone with "Review All CVs" (cv:review_all), otherwise
+ * their direct reports — never themselves. Separate from what they may SEE: "View All CVs"
+ * lets a supervisor read every CV while reviewing only their own team's.
+ */
+async function reviewableUserIds(requester: AuthUser): Promise<'all' | Set<string>> {
+  if (!hasPermission(requester.permissions, 'cv', 'review')) return new Set();
+  if (hasPermission(requester.permissions, 'cv', 'review_all')) return 'all';
+  return new Set(await directReportIds(requester.id));
+}
+const canReviewIn = (scope: 'all' | Set<string>, userId: string, requester: AuthUser) =>
+  userId !== requester.id && (scope === 'all' || scope.has(userId));
 
 /** Read-only header pulled from the user record (name / code / functional role / dept). */
 async function cvHeader(userId: string) {
@@ -169,6 +183,9 @@ export async function reviewCV(targetUserId: string, input: ReviewCvInput, req: 
   const requester = req.user!;
   if (targetUserId === requester.id) throw AppError.forbidden('You cannot review your own CV.');
   await assertCvInScope(targetUserId, requester, 'You may only review CVs within your CV scope.');
+  if (!canReviewIn(await reviewableUserIds(requester), targetUserId, requester)) {
+    throw AppError.forbidden('You can review only your direct reports\' CVs. Reviewing other employees\' CVs needs "Review All CVs".');
+  }
   const cv = await prisma.curriculumVitae.findFirst({ where: { userId: targetUserId, isDeleted: false } });
   if (!cv) throw AppError.notFound('CV not found');
   if (cv.status !== 'SUBMITTED') throw AppError.conflict('Only a submitted CV can be reviewed.');
@@ -193,7 +210,8 @@ export async function getUserCV(targetUserId: string, requester: AuthUser) {
   if (targetUserId !== requester.id) {
     await assertCvInScope(targetUserId, requester, 'You may only view your own CV or CVs within your CV scope.');
   }
-  return getMyCV(targetUserId);
+  // canReview: whether the Approve / Reject controls apply to this CV for this viewer.
+  return { ...(await getMyCV(targetUserId)), canReview: canReviewIn(await reviewableUserIds(requester), targetUserId, requester) };
 }
 
 /** Team CVs: View All CVs sees everyone; View Team CVs only direct reports (never yourself — that is My CV). */
@@ -219,6 +237,7 @@ export async function listTeamCVs(requester: AuthUser, q: PaginationQuery) {
   const cvStatus = new Map(cvs.map((c) => [c.userId, c.status]));
   const deptName = new Map(depts.map((d) => [d.id, d.name]));
   const frName = new Map(frs.map((f) => [f.id, f.displayName]));
+  const reviewable = await reviewableUserIds(requester);
   const data = users.map((u) => ({
     id: u.id,
     fullName: u.fullName,
@@ -227,6 +246,7 @@ export async function listTeamCVs(requester: AuthUser, q: PaginationQuery) {
     functionalRole: u.designationId ? frName.get(u.designationId) ?? null : null,
     hasCv: hasCv.has(u.id),
     cvStatus: cvStatus.get(u.id) ?? null,
+    canReview: canReviewIn(reviewable, u.id, requester),
   }));
   return { data, total, page: q.page, pageSize: q.pageSize };
 }

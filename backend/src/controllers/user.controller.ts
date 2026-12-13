@@ -9,7 +9,7 @@ import { exportToCsv } from '../utils/csvExporter';
 import { exportToExcel } from '../utils/excelExporter';
 import { recordEvent } from '../services/auditTrail.service';
 import { hasOrgWideScope } from '../utils/accessScope';
-import { assertInUsersScope, usersScope } from '../utils/dataScope';
+import { assertInUsersScope, assertUserActionScope, inUserActionScope, userActionScopes, usersVisibility } from '../utils/dataScope';
 import { hasPermission } from '../utils/permissions';
 import type { PermissionMatrix } from '@izlearn/shared';
 import * as svc from '../services/user.service';
@@ -17,20 +17,19 @@ import { exportFilename } from '@izlearn/shared';
 
 /**
  * Users-list scope (docs/PERMISSIONS_V2.md): `view_all` → every user; `view` → the
- * requester's OWN department. A Department filter narrows within that scope — asking for
- * another department without `view_all` returns nothing rather than widening the scope.
+ * requester's DIRECT REPORTS; `view_department` adds their own department
+ * (dataScope.ts → usersVisibility). A Department filter narrows within that scope — it
+ * never widens it.
  *
  * Before catalog v2 both toggles derived the same `read` flag and this checked `read`,
  * so "View Users" and "View All Users" were indistinguishable.
  */
-function userScope(req: Request): svc.UserListScope {
+async function userScope(req: Request): Promise<svc.UserListScope> {
   const filter = typeof req.query.departmentId === 'string' && req.query.departmentId ? req.query.departmentId : undefined;
-  const scope = usersScope(req.user!);
+  const scope = await usersVisibility(req.user!);
   if (scope.all) return { all: true, departmentId: filter };
-  const own = scope.departmentId ?? NO_MATCH;
-  return { departmentId: filter && filter !== own ? NO_MATCH : own };
+  return { departmentId: filter, visible: { departmentId: scope.departmentId, reportIds: scope.reportIds } };
 }
-const NO_MATCH = '__no_match__';
 
 /**
  * "Edit User" covers general fields; the reporting manager and functional roles are
@@ -62,12 +61,27 @@ async function assertUserEditRights(req: Request) {
   if (needsEdit && !hasPermission(req.user!.permissions, 'userManagement', 'edit')) {
     throw AppError.forbidden('Edit User permission is required to change these details.');
   }
+  // Each action reaches direct reports, or everyone with its own "… All Users" toggle.
+  if (needsAssign) await assertUserActionScope(req.user!, 'assign', req.params.id);
+  if (needsEdit) await assertUserActionScope(req.user!, 'edit', req.params.id);
 }
 
 export const list = asyncHandler(async (req: Request, res: Response) => {
   const q = { ...paginationQuery.parse(req.query), isActive: req.query.isActive === 'true' ? true : req.query.isActive === 'false' ? false : undefined };
-  const r = await svc.listUsers(q, userScope(req));
-  sendPaginated(res, r.data, { page: r.page, pageSize: r.pageSize, total: r.total });
+  const r = await svc.listUsers(q, await userScope(req));
+  // What the requester may DO to each row (seeing a user does not mean being able to act on
+  // them), so the screen shows only the buttons the server would accept.
+  const scopes = await userActionScopes(req.user!);
+  const data = r.data.map((u) => ({
+    ...u,
+    can: {
+      edit: inUserActionScope(scopes.edit, u),
+      assign: inUserActionScope(scopes.assign, u),
+      approve: inUserActionScope(scopes.approve, u),
+      reset_password: inUserActionScope(scopes.reset_password, u) && u.id !== req.user!.id,
+    },
+  }));
+  sendPaginated(res, data, { page: r.page, pageSize: r.pageSize, total: r.total });
 });
 
 const EXPORT_COLUMNS = [
@@ -85,7 +99,7 @@ const EXPORT_COLUMNS = [
 export const exportUsers = asyncHandler(async (req: Request, res: Response) => {
   const format = String(req.query.format || 'xlsx').toLowerCase();
   const q = paginationQuery.parse(req.query);
-  const users = await svc.listUsersForExport(q, userScope(req));
+  const users = await svc.listUsersForExport(q, await userScope(req));
   const rows = users.map((u) => ({
     employeeId: u.employeeId,
     fullName: u.fullName,
@@ -158,17 +172,20 @@ export const update = asyncHandler(async (req: Request, res: Response) => {
 
 export const changeRoles = asyncHandler(async (req: Request, res: Response) => {
   await assertInUsersScope(req.user!, req.params.id);
+  await assertUserActionScope(req.user!, 'approve', req.params.id);
   const r = await svc.changeRoles(req.params.id, req.body.roleIds, req);
   sendSuccess(res, r, 'Roles updated');
 });
 
 export const activate = asyncHandler(async (req: Request, res: Response) => {
   await assertInUsersScope(req.user!, req.params.id);
+  await assertUserActionScope(req.user!, 'approve', req.params.id);
   sendSuccess(res, await svc.activateUser(req.params.id, req), 'User activated');
 });
 
 export const deactivate = asyncHandler(async (req: Request, res: Response) => {
   await assertInUsersScope(req.user!, req.params.id);
+  await assertUserActionScope(req.user!, 'approve', req.params.id);
   sendSuccess(res, await svc.deactivateUser(req.params.id, req), 'User deactivated');
 });
 
@@ -232,6 +249,7 @@ export const lifecycle = asyncHandler(async (req: Request, res: Response) => {
 
 export const setReleaseStage = asyncHandler(async (req: Request, res: Response) => {
   await assertInUsersScope(req.user!, req.params.id);
+  await assertUserActionScope(req.user!, 'approve', req.params.id);
   sendSuccess(res, await svc.setReleaseStage(req.params.id, req.body.stage, req), 'Release stage updated');
 });
 

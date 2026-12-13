@@ -24,7 +24,7 @@ const app = express();
 app.use((req, _res, next) => { req.user = { id: 'viewer', fullName: 'Viewer', employeeId: 'E1', permissions, roleNames: ['Viewer'] } as any; next(); });
 app.get('/print/:docType', render); app.use(errorHandler);
 beforeEach(() => {
-  jest.clearAllMocks(); permissions = { jobDescription: { view: true, print: true, export: true } };
+  jest.clearAllMocks(); permissions = { jdTemplates: { view: true, print: true, export: true } };
   jest.mocked(getTemplateForPrint).mockResolvedValue({ id: 'template', version: 1, title: 'Original master', content: '<p>Original responsibilities</p>', departmentName: 'QA', functionalRoleName: 'Operator' } as never);
 });
 
@@ -39,10 +39,10 @@ it('renders the selected stored template version as unassigned, without employee
 });
 
 it('enforces Print separately from Export PDF', async () => {
-  permissions.jobDescription.print = false;
+  permissions.jdTemplates.print = false;
   expect((await request(app).get('/print/jd-template?id=template')).status).toBe(403);
   expect(getTemplateForPrint).not.toHaveBeenCalled();
-  permissions.jobDescription.print = true; permissions.jobDescription.export = false;
+  permissions.jdTemplates.print = true; permissions.jdTemplates.export = false;
   expect((await request(app).get('/print/jd-template-export?id=template&download=true')).status).toBe(403);
   expect(getTemplateForPrint).not.toHaveBeenCalled();
 });

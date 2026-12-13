@@ -39,7 +39,12 @@ interface UserRow {
   designationIds?: string[];
   functionalRoleNames?: string[];
   isActive: boolean;
+  /** From the server: which actions this viewer may take on THIS user (seeing a user is not enough). */
+  can?: { edit: boolean; assign: boolean; approve: boolean; reset_password: boolean };
 }
+
+/** Whether `action` applies to this user — the server's per-row answer (true when it gave none). */
+const rowCan = (r: UserRow | null | undefined, action: keyof NonNullable<UserRow['can']>) => r?.can ? r.can[action] : true;
 
 const EMPTY_EDIT_FORM = {
   fullName: '',
@@ -203,7 +208,9 @@ export default function UsersPage() {
   const canBulkUpload = rawUM.bulk_upload === true;
   const canCreateRequest = rawUM.create === true;
   const canViewRequests = hasPermission('userRequests', 'view');
-  const canOpenEdit = canEdit || canAssign || canApprove;
+  // Each action reaches direct reports, or everyone with its "… All Users" toggle; the
+  // server says per row which apply, so the buttons match what it will accept.
+  const canOpenEdit = (r: UserRow) => (canEdit && rowCan(r, 'edit')) || (canAssign && rowCan(r, 'assign')) || (canApprove && rowCan(r, 'approve'));
 
   const [page, setPage] = useState(1);
   const [tableSort, setTableSort] = useState<TableSort>({ key: 'fullName', direction: 'asc' });
@@ -237,6 +244,10 @@ export default function UsersPage() {
   const [editForm, setEditForm] = useState(EMPTY_EDIT_FORM);
   // D4: original RBAC roles of the user being edited, to detect a role change (approve-gated).
   const [editOrigRoleIds, setEditOrigRoleIds] = useState<string[]>([]);
+  // What the viewer may change on the user being edited.
+  const eCanEdit = canEdit && rowCan(editUser, 'edit');
+  const eCanAssign = canAssign && rowCan(editUser, 'assign');
+  const eCanApprove = canApprove && rowCan(editUser, 'approve');
   const [editEsignOpen, setEditEsignOpen] = useState(false);
 
   // S4: department filter (dropdown). Applies for every viewer, including org-wide ones.
@@ -265,8 +276,8 @@ export default function UsersPage() {
   const roleOpts = opt(org.data?.roles);
   const desigOpts = opt(org.data?.designations);
   // D2: Reporting Manager picker shows ACTIVE users only, from EVERY department — through its
-  // own lookup (Create / Edit / Assign), not the Users list, which a department-scoped viewer
-  // sees only for their own department although a manager often sits in another.
+  // own lookup (Create / Edit / Assign), not the Users list, which a viewer without View All
+  // Users sees only for their direct reports (and department, with View Department Users).
   const canPickManager = ['create', 'edit', 'assign'].some((a) => hasPermission('userManagement', a));
   const managers = useQuery({ queryKey: ['lookups', 'managers'], queryFn: () => svc.lookups.managers(), enabled: canPickManager });
 
@@ -427,12 +438,12 @@ export default function UsersPage() {
           <Button size="sm" variant="outline" onClick={() => setLifecycleUser(r)}>
             Lifecycle
           </Button> */}
-          {canOpenEdit && (
+          {canOpenEdit(r) && (
             <Button size="sm" variant="outline" onClick={() => openEditUser(r)}>
               Edit
             </Button>
           )}
-          {canApprove &&
+          {canApprove && rowCan(r, 'approve') &&
             (r.isActive ? (
               <Button size="sm" variant="outline" onClick={() => openAction('deactivate', r)}>
                 Deactivate
@@ -442,7 +453,7 @@ export default function UsersPage() {
                 Activate
               </Button>
             ))}
-          {canResetPassword && (
+          {canResetPassword && rowCan(r, 'reset_password') && (
             <Button size="sm" variant="outline" onClick={() => openAction('resetPassword', r)}>
               Reset Password
             </Button>
@@ -619,16 +630,16 @@ export default function UsersPage() {
           </>
         }
       >
-        {!(canEdit && canAssign) && (
+        {!(eCanEdit && eCanAssign) && (
           <p className="mb-3 rounded-md bg-slate-50 px-3 py-2 text-xs text-slate-600">
-            {canEdit
+            {eCanEdit
               ? 'You can edit these details. Reporting manager and functional roles need the Assign permission.'
-              : canAssign
+              : eCanAssign
                 ? 'You can change the reporting manager and functional roles. Other details need the Edit User permission.'
                 : 'You can change roles only. Other details need the Edit User or Assign permission.'}
           </p>
         )}
-        <div className={canEdit ? undefined : 'pointer-events-none opacity-60'} aria-disabled={!canEdit}>
+        <div className={eCanEdit ? undefined : 'pointer-events-none opacity-60'} aria-disabled={!eCanEdit}>
         <Field label="Full Name" required error={!editForm.fullName ? 'Full name is required.' : undefined}>
           <Input value={editForm.fullName} onChange={(e) => setEditForm((f) => ({ ...f, fullName: e.target.value }))} />
         </Field>
@@ -655,7 +666,7 @@ export default function UsersPage() {
           />
         </Field>
         </div>
-        <div className={canAssign ? undefined : 'pointer-events-none opacity-60'} aria-disabled={!canAssign}>
+        <div className={eCanAssign ? undefined : 'pointer-events-none opacity-60'} aria-disabled={!eCanAssign}>
         <Field label="Reporting Manager">
           <SearchableSelect
             placeholder="Select reporting manager…"
@@ -675,7 +686,7 @@ export default function UsersPage() {
         </Field>
         </div>
         {/* D3/D4: RBAC roles edited here (approvers only) using the same searchable multi-select. */}
-        {canApprove && (
+        {eCanApprove && (
           <Field label="Roles" hint="Changing roles is a controlled action and is recorded as a permission change.">
             <MultiSelect
               options={roleOpts}
@@ -697,7 +708,7 @@ export default function UsersPage() {
           if (reason.length < 5) throw new Error('A reason of at least 5 characters is required.');
           const { reason: _r, ...sig } = signature;
           // A role holding only Approve edits roles alone; the details call would be refused.
-          if (canEdit || canAssign) await updateUserMutation.mutateAsync({
+          if (eCanEdit || eCanAssign) await updateUserMutation.mutateAsync({
             id: editUser.id,
             body: {
               fullName: editForm.fullName,
@@ -714,7 +725,7 @@ export default function UsersPage() {
           // D4: if an approver changed the RBAC roles, apply that as a separate
           // approve-gated, PERMISSION_CHANGE-audited action, reusing the same signature.
           const rolesChanged =
-            canApprove &&
+            eCanApprove &&
             editForm.roleIds.length > 0 &&
             (editForm.roleIds.length !== editOrigRoleIds.length ||
               editForm.roleIds.some((id) => !editOrigRoleIds.includes(id)));

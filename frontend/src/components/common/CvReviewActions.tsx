@@ -24,8 +24,11 @@ export function CvReviewActions({
   status,
   reviewComment,
   onReviewed,
+  canReview: canReviewThis,
 }: {
   userId: string;
+  /** From the server: whether this viewer may review THIS CV (View All CVs alone does not allow it). */
+  canReview?: boolean;
   status?: string | null;
   reviewComment?: string | null;
   onReviewed?: () => void;
@@ -34,7 +37,7 @@ export function CvReviewActions({
   const [comment, setComment] = useState('');
   // Review CV (cv:review) — its own toggle since catalog v2 (it used to ride on "View CV"),
   // and the decision is e-signed.
-  const canReview = useAuthStore((s) => s.hasPermission('cv', 'review'));
+  const canReview = useAuthStore((s) => s.hasPermission('cv', 'review')) && canReviewThis !== false;
   const selfId = useAuthStore((s) => s.user?.id);
   const [signing, setSigning] = useState<{ decision: 'APPROVE' | 'REJECT'; comment?: string } | null>(null);
 

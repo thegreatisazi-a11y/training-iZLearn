@@ -17,7 +17,7 @@ const initial = useAuthStore.getState();
 let root: Root | undefined; let container: HTMLDivElement; let client: QueryClient;
 beforeEach(() => {
   vi.clearAllMocks();
-  useAuthStore.setState({ user: { permissions: { jobDescription: { view: true, edit: true, assign: true } } } as any });
+  useAuthStore.setState({ user: { permissions: { jobDescription: { view: true, assign: true }, jdTemplates: { view: true, edit: true } } } as any });
   vi.mocked(svc.jds.formLookups).mockResolvedValue({ departments: [], functionalRoles: [{ id: 'role', displayName: 'Operator' }] });
   vi.mocked(svc.jds.getTemplate).mockResolvedValue({ id: 'template', version: 3, functionalRoleId: 'role', title: 'Master JD', content: '<p>Responsibilities</p>' } as never);
   vi.mocked(svc.jds.updateTemplate).mockResolvedValue({ version: 4, issuedCount: 2, failedCount: 0, notificationFailedCount: 0, issuanceError: false } as never);
@@ -56,7 +56,7 @@ it('issues revisions only through the separate button and shows the exclusion/cu
 });
 
 it('keeps template-only editing available without Assign permission', async () => {
-  useAuthStore.setState({ user: { permissions: { jobDescription: { edit: true, assign: false } } } as any });
+  useAuthStore.setState({ user: { permissions: { jobDescription: { assign: false }, jdTemplates: { view: true, edit: true } } } as any });
   await show(); expect(button('Save template only').disabled).toBe(false);
   expect(Array.from(container.querySelectorAll('button')).some((el) => el.textContent === 'Save and issue revisions')).toBe(false);
 });

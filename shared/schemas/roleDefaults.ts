@@ -107,7 +107,9 @@ export const FACTORY_ROLE_DEFINITIONS: FactoryRoleDefinition[] = [
       scheduling: ['view', 'view_team', 'create', 'edit', 'assign', 'complete'],
       attendance: ['view', 'create', 'edit'],
       tni: ['view', 'create', 'edit', 'archive', 'assign', 'approve', 'print', 'export'],
+      // Team JDs only (no view_all / assign_all); templates are read for assigning from one.
       jobDescription: ['view', 'assign', 'print', 'export'],
+      jdTemplates: ['view', 'print', 'export'],
       cv: ['view', 'review'],
       assessments: ['view', 'view_others'],
       certificates: ['view', 'view_others', 'print', 'export'],
@@ -134,6 +136,7 @@ export const FACTORY_ROLE_DEFINITIONS: FactoryRoleDefinition[] = [
       assessments: ['view', 'view_others', 'view_all', 'approve'],
       certificates: ['view'],
       jobDescription: ['view'],
+      jdTemplates: ['view'],
       feedback: ['view', 'create'],
       announcements: ['view'],
       reports: ['view', 'view_all', 'print', 'export'],

@@ -41,7 +41,7 @@ function matches(record: any, where: any = {}): boolean {
     return record[key] === value;
   });
 }
-const request = (assign = true, id = 'manager') => ({ user: { id, permissions: { jobDescription: { view: true, assign, edit: false } } } }) as unknown as Request;
+const request = (assign = true, id = 'manager') => ({ user: { id, permissions: { jobDescription: { view: true, assign }, jdTemplates: { view: true } } } }) as unknown as Request;
 beforeEach(() => {
   jest.clearAllMocks(); records = [];
   template = { id: 'template', version: 1, title: 'Master JD', content: '<p>Original template</p>', functionalRoleId: '11111111-1111-4111-8111-111111111111', departmentId: 'dept', isDeleted: false, updatedAt: new Date('2026-11-01') };
@@ -156,7 +156,7 @@ const templateInput = (saveMode: 'TEMPLATE_ONLY' | 'ISSUE_REVISIONS' = 'TEMPLATE
   functionalRoleId: '11111111-1111-4111-8111-111111111111', title: 'New master', content: '<p>Updated template</p>',
   reasonForChange: 'Update responsibilities', expectedVersion: 1, saveMode,
 });
-const editor = (assign = true) => { const req = request(assign); (req.user!.permissions as any).jobDescription.edit = true; return req; };
+const editor = (assign = true) => { const req = request(assign); (req.user!.permissions as any).jdTemplates.edit = true; return req; };
 
 it('saves a template version for future assignments without touching current or returned employee JDs', async () => {
   records = [row('live', 2), row('returned', 2, { status: 'REJECTED' })];
@@ -219,7 +219,7 @@ it('preserves template v1 content and prints that exact historical version after
 });
 
 it('requires template viewing rights for printing, and rejects invalid or nonexistent historical versions', async () => {
-  const req = request(); (req.user!.permissions as any).jobDescription = { view: false, print: true, export: true };
+  const req = request(); (req.user!.permissions as any).jdTemplates = { view: false, print: true, export: true };
   await expect(getTemplateForPrint('template', 1, req.user!)).rejects.toMatchObject({ statusCode: 403 });
   await expect(getTemplateForPrint('template', 0, request().user!)).rejects.toMatchObject({ statusCode: 400 });
   await expect(getTemplateForPrint('template', 20, request().user!)).rejects.toMatchObject({ statusCode: 404 });
@@ -229,6 +229,37 @@ it('treats legacy templates without a version as v1 and preserves that baseline 
   template.version = undefined;
   await updateTemplate('template', templateInput(), editor(false));
   expect((await getTemplateHistory('template')).map((r) => r.version)).toEqual([2, 1]);
+});
+
+describe('seeing a JD is not changing it', () => {
+  // A supervisor with View All JDs sees everyone's JD but may change only their direct reports'.
+  const seesAll = (assignAll = false) => {
+    const req = request(); Object.assign((req.user!.permissions as any).jobDescription, { view_all: true, assign_all: assignAll }); return req;
+  };
+
+  it('lists every JD but marks only direct reports\' JDs as changeable', async () => {
+    records = [row('mine', 1), row('theirs', 1, { userId: 'other' })];
+    const result = await listJDs({ page: 1, pageSize: 20, sortDir: 'desc', status: 'current', includeInactive: false }, seesAll().user!);
+    const byId = Object.fromEntries(result.data.map((jd: any) => [jd.id, jd.canManage]));
+    expect(byId).toEqual({ mine: true, theirs: false });
+    const all = await listJDs({ page: 1, pageSize: 20, sortDir: 'desc', status: 'current', includeInactive: false }, seesAll(true).user!);
+    expect(all.data.every((jd: any) => jd.canManage)).toBe(true);
+  });
+
+  it('refuses to revise or withdraw a JD outside the team without Assign / Revise / Withdraw All JDs', async () => {
+    records = [row('theirs', 1, { userId: 'other' })];
+    await expect(updateJD('theirs', { title: 'Changed', reasonForChange: 'Change responsibilities' }, seesAll())).rejects.toMatchObject({ statusCode: 403, message: expect.stringContaining('direct reports') });
+    await expect(transitionJD('theirs', { action: 'OBSOLETE' }, seesAll())).rejects.toMatchObject({ statusCode: 403 });
+    expect(signFromRequest).not.toHaveBeenCalled();
+    await expect(transitionJD('theirs', { action: 'OBSOLETE' }, seesAll(true))).resolves.toBeDefined();
+  });
+
+  it('issues a template update only to JDs the editor may change', async () => {
+    records = [row('mine', 2), row('theirs', 2, { userId: 'other' })];
+    const req = seesAll(); (req.user!.permissions as any).jdTemplates.edit = true;
+    expect(await updateTemplate('template', templateInput('ISSUE_REVISIONS'), req)).toMatchObject({ issuedCount: 1 });
+    expect(records.find((r) => r.id === 'theirs')!.status).toBe('APPROVED');
+  });
 });
 
 it('finds an existing employee/template assignment and blocks a second v1 before signing', async () => {

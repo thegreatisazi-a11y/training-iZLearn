@@ -208,6 +208,7 @@ export const PERMISSION_MODULES = [
   'trainingAssignment',
   'materialManagement',
   'jobDescription',
+  'jdTemplates',
   'tni',
   'cv',
   'team',

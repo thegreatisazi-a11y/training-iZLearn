@@ -16,15 +16,24 @@ assigned to them.
    print their own CV, own JD, own assessment results, own certificates and own personal
    documents. The toggles below control **other people's** records only.
 3. **Scope:**
-   - `view` / `view_others` reach your **direct reports**. Users is the exception: `view` there
-     reaches your **own department**.
+   - `view` / `view_others` reach your **direct reports** — in every module, Users included.
+     Users also has **View Department Users** (`view_department`): your own department plus
+     your direct reports (13-Dec-2026; Users `view` used to mean the own department).
    - `view_all` reaches the **whole organisation**.
    - Within each module, the screen, print and export all use the same scope.
+   - **Seeing is not changing** (13-Dec-2026) in Job Descriptions, CVs and Users. There,
+     `view_all` widens only what you can see, print and export. Each changing action reaches
+     your **direct reports**, and has its own "… All" toggle to reach everyone:
+     `jobDescription:assign_all`, `cv:review_all`, and `userManagement:edit_all`,
+     `assign_all`, `approve_all`, `reset_password_all`. Each Users action also has a
+     "… Department Users" toggle (`<action>_department`) for your own department. The server marks each row with what
+     you may do to it, so the screen shows only those buttons.
 4. **Dependencies are shown and enforced.** "Requires" means the editor switches the required
    toggle on with it, and switches dependants off when it is turned off. The server rejects a
    role that breaks a dependency.
 5. **Granting is limited to what you hold.** A role editor can grant only toggles they hold
-   themselves. Only the built-in administrator role can edit the built-in administrator role.
+   themselves, except while working in the built-in administrator role, which may grant any
+   toggle. Only the built-in administrator role can edit the built-in administrator role.
 
 Legend for the tables below:
 - **Change:** NEW, CHANGED (same key, new meaning or now enforced), REMOVED.
@@ -42,13 +51,22 @@ Legend for the tables below:
 ## Users (`userManagement`)
 | Toggle | Controls | Requires | Change | Sup | Trn | Tee |
 |---|---|---|---|---|---|---|
-| View Users (`view`) | Users list and user detail, **own department** | | CHANGED | ✓ | | |
+| View Team Users (`view`) | Users list and user detail, **direct reports** | | CHANGED 13-Dec-2026 (was: own department) | ✓ | | |
+| **View Department Users** (`view_department`) | Also every user in **your own department** | view | NEW 13-Dec-2026 | | | |
 | View All Users (`view_all`) | Same, **all users** | view | CHANGED | ✓ ¹ | | |
 | Create / New User Request (`create`) | Raise a new-user request | view | | | | |
-| Edit User (`edit`) | Name, email, department, other general fields | view | CHANGED (exact) | | | |
-| Assign Manager / Functional Role (`assign`) | Reporting manager and functional role | view | CHANGED (now separate from Edit) | | | |
-| Activate / Deactivate / Change Roles (`approve`) | Activate, deactivate, change roles, release stage (e-signed) | view | | | | |
-| Reset Password (`reset_password`) | Reset the password of any user in your Users scope. A built-in administrator's password can be reset only from the built-in administrator role. | view | CHANGED (exact; no hidden bypass) | | | |
+| Edit User (`edit`) | Name, email, department, other general fields — **direct reports** | view | CHANGED 13-Dec-2026 (was: anyone in your Users scope) | | | |
+| **Edit Department Users** (`edit_department`) | Edit User for everyone in your own department | edit, view_department | NEW 13-Dec-2026 | | | |
+| **Edit All Users** (`edit_all`) | Edit User for every user you can see | edit, view_all | NEW 13-Dec-2026 | | | |
+| Assign Manager / Functional Role (`assign`) | Reporting manager and functional role — **direct reports** | view | CHANGED 13-Dec-2026 | | | |
+| **Assign Manager / Role for Department Users** (`assign_department`) | The same for your own department | assign, view_department | NEW 13-Dec-2026 | | | |
+| **Assign Manager / Role for All Users** (`assign_all`) | The same for every user you can see | assign, view_all | NEW 13-Dec-2026 | | | |
+| Activate / Deactivate / Change Roles (`approve`) | Activate, deactivate, change roles, release stage (e-signed) — **direct reports** | view | CHANGED 13-Dec-2026 | | | |
+| **Activate / Deactivate / Change Roles for Department Users** (`approve_department`) | The same for your own department | approve, view_department | NEW 13-Dec-2026 | | | |
+| **Activate / Deactivate / Change Roles for All Users** (`approve_all`) | The same for every user you can see | approve, view_all | NEW 13-Dec-2026 | | | |
+| Reset Password (`reset_password`) | Reset the password of a **direct report** you can see. A built-in administrator's password can be reset only from the built-in administrator role. | view | CHANGED 13-Dec-2026 | | | |
+| **Reset Password for Department Users** (`reset_password_department`) | The same for your own department | reset_password, view_department | NEW 13-Dec-2026 | | | |
+| **Reset Password for All Users** (`reset_password_all`) | The same for every user you can see | reset_password, view_all | NEW 13-Dec-2026 | | | |
 | Bulk Upload Users (`bulk_upload`) | Excel import | | | | | |
 | Print Users (`print`) | Print the users list (in scope) | view | | ✓ | | |
 | Export Users (`export`) | CSV/Excel of the users list (in scope) | view | | ✓ | | |
@@ -152,21 +170,33 @@ View / Create / Edit / Archive are each enforced exactly (today they share one `
 ## Job Descriptions (`jobDescription`)
 | Toggle | Controls | Requires | Change | Sup | Trn | Tee |
 |---|---|---|---|---|---|---|
-| View Team JDs & Templates (`view`) | Direct reports' JDs, JD templates, the JD panel on a team member | | CHANGED | ✓ | ✓ | |
-| **View All JDs** (`view_all`) | Same, organisation-wide | view | NEW (replaces the hidden Users-based rule) | | | |
-| Create Template (`create`) | New JD template | view | CHANGED (dependency enforced) | | | |
-| Edit Templates (`edit`) | Versioned template changes | view | CHANGED (dependency enforced) | | | |
-| Assign / Revise / Withdraw (`assign`) | Assign, revise, withdraw, transition, assign functional role (in scope). Creating a JD now checks scope and is e-signed. | view, team:view ³ | CHANGED | ✓ | | |
-| Print / Export | Others' JDs and templates in scope. Own JD is always allowed. | view | CHANGED | ✓ | | |
+| View Team JDs (`view`) | Direct reports' JDs, the JD panel on a team member | | CHANGED 13-Dec-2026 (templates moved to JD Templates) | ✓ | ✓ | |
+| **View All JDs** (`view_all`) | **See** every employee's JD (print / export follow). Does not widen any change. | view | CHANGED 13-Dec-2026 | | | |
+| ~~Create Template / Edit Templates~~ | Moved to JD Templates | | MOVED 13-Dec-2026 | | | |
+| Assign / Revise / Withdraw (`assign`) | Assign, revise, withdraw, transition, assign functional role — **direct reports**. Creating a JD checks scope and is e-signed. | view, team:view ³, jdTemplates:view | CHANGED 13-Dec-2026 | ✓ | | |
+| **Assign / Revise / Withdraw All JDs** (`assign_all`) | The same for every employee, including when a template update is issued to employees | assign, view_all | NEW 13-Dec-2026 | | | |
+| Print / Export | Others' JDs you can see. Own JD is always allowed. | view | CHANGED | ✓ | | |
 
 ³ The employee picker lists your team, so assigning needs My Team: View.
+
+## JD Templates (`jdTemplates`) — NEW 13-Dec-2026
+Split out of Job Descriptions. The Templates tab, template editor, version history and template
+print / export check this module; the Job Descriptions page opens with either module.
+| Toggle | Controls | Requires | Sup | Trn | Tee |
+|---|---|---|---|---|---|
+| View JD Templates (`view`) | Templates tab, a template, its history | | ✓ | ✓ | |
+| Create JD Template (`create`) | New template | view | | | |
+| Edit JD Templates (`edit`) | Versioned template changes (e-signed). Issuing them to employees also needs Assign / Revise / Withdraw JDs, within its scope. | view | | | |
+| Print / Export JD Templates | A template or one of its earlier versions | view | ✓ | | |
 
 ## Curriculum Vitae (`cv`)
 | Toggle | Controls | Requires | Change | Sup | Trn | Tee |
 |---|---|---|---|---|---|---|
 | View Team CVs (`view`) | Team CVs screen and a direct report's CV | | CHANGED (was labelled "View Own CV") | ✓ | | |
 | View All CVs (`view_all`) | Same, organisation-wide. My Team org-wide no longer implies it. | view | CHANGED | | | |
-| **Review CV** (`review`) | Approve or send back a CV in scope, **now e-signed** | view | NEW (was gated by `view`) | ✓ | | |
+| View All CVs: since 13-Dec-2026 it widens only what you can **see** (and print / export), not Review CV | | | CHANGED 13-Dec-2026 | | | |
+| **Review CV** (`review`) | Approve or send back a **direct report's** CV, e-signed | view | CHANGED 13-Dec-2026 (was: any CV in scope) | ✓ | | |
+| **Review All CVs** (`review_all`) | Review CV for every employee | review, view_all | NEW 13-Dec-2026 | | | |
 | ~~Create / Edit Own CV~~ | Own CV is always allowed | | REMOVED | | | |
 | Print / Export | Others' CVs in scope. Own CV is always allowed. | view | CHANGED | | | |
 
@@ -239,6 +269,7 @@ Unchanged; both are already exact.
 | Removed toggles are deleted | |
 | **Not carried forward:** Trainee self-unblock, Trainee listing all certificates, completion without signature | Bug-only access |
 | An **action** (print, create, export, review …) whose required scope the role did not hold is **switched off**; a wider **scope** (`view_all`) gets the narrower scope it requires (`view_team`) | Granting a scope to satisfy an action widened access; a narrower scope under a wider one widens nothing |
+| **See vs change** (13-Dec-2026, two markers). `migration.jd_templates_module_v1` copies each role's template rights from Job Descriptions into JD Templates before anything else. `migration.see_vs_change_scopes_v1` grants `jobDescription:assign_all`, `cv:review_all` and each `userManagement:<action>_all` to roles that held the action **and** `view_all` (they could already reach everyone), never overrides a saved "off", grants `jdTemplates:view` to an assigning role that lacks it, and removes the retired `jobDescription:create` / `edit`. A role with Users view but without View All Users gets **View Department Users** and, for each Users action it holds, the matching **… Department Users** toggle, so it keeps reaching its department. A third marker, `migration.system_role_split_keys_v1`, switches on every new toggle (and what it requires) for the built-in administrator role, found by `isSystem`, so Super Admin holds all of them. | Nobody gains or loses access; each role keeps the reach it had |
 | **Correction** (`migration.permission_catalog_v2_closure_fix_v1`, 12-Dec-2026): removes the scope toggles the first run granted only to satisfy an action's requirement (live: Trainee `certificates:view_others`, `assessments:view_others`, `jobDescription:view`, `cv:view`; Training Coordinator `cv:view`), unless a person switched one on afterwards; then switches off any toggle whose requirement is unmet | The first run widened access, contrary to this sign-off |
 
 ---

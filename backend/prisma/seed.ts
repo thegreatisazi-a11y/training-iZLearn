@@ -16,6 +16,7 @@ import { PrismaClient, Prisma } from '@prisma/client';
 import bcrypt from 'bcrypt';
 import { clearBootstrapEmployeeId } from './builtInAdmin';
 import { migrateJdWorkflowPermissions } from './jdWorkflowPermissions';
+import { migrateChangeScopes, migrateJdTemplatesModule, migrateSystemRoleNewKeys } from './jdPermissionSplit';
 import { migratePermissionCatalogV2 } from './permissionCatalogV2';
 import { migratePermissionCatalogV2ClosureFix } from './permissionCatalogV2ClosureFix';
 import { backfillMissingFlags } from './backfillMissingFlags';
@@ -186,6 +187,9 @@ export async function runReleaseMigrations(): Promise<void> {
   });
   await backfillMissingFlags(prisma);
   await migrateJdWorkflowPermissions(prisma);
+  // Before anything rewrites a role to the current catalog (which no longer has the old
+  // jobDescription:create / edit keys): copy template rights into JD Templates first.
+  await migrateJdTemplatesModule(prisma);
   const tniArchiveMarker = 'migration.tni_archive_permission_v1';
   if (!await prisma.systemConfig.findUnique({ where: { key: tniArchiveMarker } })) {
     const roles = await prisma.role.findMany({ where: { isDeleted: false } });
@@ -269,6 +273,8 @@ export async function runReleaseMigrations(): Promise<void> {
   if (await prisma.systemConfig.findUnique({ where: { key: markerKey } })) {
     await migratePermissionCatalogV2(prisma);
     await migratePermissionCatalogV2ClosureFix(prisma);
+    await migrateChangeScopes(prisma);
+    await migrateSystemRoleNewKeys(prisma);
     return;
   }
   const liveRoles = await prisma.role.findMany({ where: { isDeleted: false } });
@@ -469,6 +475,8 @@ export async function runReleaseMigrations(): Promise<void> {
   });
   await migratePermissionCatalogV2(prisma);
   await migratePermissionCatalogV2ClosureFix(prisma);
+  await migrateChangeScopes(prisma);
+  await migrateSystemRoleNewKeys(prisma);
 }
 
 async function bootstrapMastersAndAdmin(systemRoleId: string): Promise<void> {

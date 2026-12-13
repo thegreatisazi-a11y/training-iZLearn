@@ -21,8 +21,10 @@ beforeEach(() => {
 
 it('shows only enforceable management and document actions in the JD permission matrix', () => {
   const actions = PERMISSION_CATALOG.find((module) => module.module === 'jobDescription')!.actions;
-  // view_all added in permission catalog v2 (org-wide JDs, replacing an inferred rule).
-  expect(actions.map((action) => action.key)).toEqual(['view', 'view_all', 'create', 'edit', 'assign', 'print', 'export']);
+  // view_all added in permission catalog v2; assign_all when seeing and changing were split
+  // (13-Dec-2026), and the template actions moved to their own JD Templates module.
+  expect(actions.map((action) => action.key)).toEqual(['view', 'view_all', 'assign', 'assign_all', 'print', 'export']);
+  expect(PERMISSION_CATALOG.find((module) => module.module === 'jdTemplates')!.actions.map((a) => a.key)).toEqual(['view', 'create', 'edit', 'print', 'export']);
 });
 
 it('preserves explicit template/assignment grants and unrelated modules while retiring old switches', async () => {

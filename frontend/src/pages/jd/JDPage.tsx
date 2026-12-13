@@ -44,6 +44,8 @@ interface JD {
   acknowledgementComment?: string | null;
   acknowledgementText?: string | null;
   workflowStatus?: JdWorkflowStatus;
+  /** From the server: whether this viewer may revise / withdraw THIS JD (View All JDs alone does not allow it). */
+  canManage?: boolean;
   assignedByName?: string | null;
   assignedAt?: string | null;
   employeeCode?: string | null;
@@ -69,13 +71,22 @@ const emptyAssign = { userId: '', templateId: '', departmentId: '', title: '', c
 export default function JDPage() {
   const qc = useQueryClient();
   const navigate = useNavigate();
-  const canAssign = useAuthStore((s) => s.hasPermission)('jobDescription', 'assign');
-  const canCreateTemplate = useAuthStore((s) => s.hasPermission)('jobDescription', 'create');
-  const canEditTemplate = useAuthStore((s) => s.hasPermission)('jobDescription', 'edit');
-  const canPrint = useAuthStore((s) => s.hasPermission)('jobDescription', 'print');
-  const canExport = useAuthStore((s) => s.hasPermission)('jobDescription', 'export');
+  const has = useAuthStore((s) => s.hasPermission);
+  // Employee JDs (Job Descriptions module) and templates (JD Templates module) are
+  // separate permissions; the page shows the tab(s) the user holds.
+  const canViewJDs = has('jobDescription', 'view');
+  const canAssign = has('jobDescription', 'assign');
+  const canPrint = has('jobDescription', 'print');
+  const canExport = has('jobDescription', 'export');
+  const canViewTemplates = has('jdTemplates', 'view');
+  const canCreateTemplate = has('jdTemplates', 'create');
+  const canEditTemplate = has('jdTemplates', 'edit');
+  const canPrintTemplate = has('jdTemplates', 'print');
+  const canExportTemplate = has('jdTemplates', 'export');
+  // Revise / Withdraw only where the server says this JD is within the user's change scope.
+  const canManage = (jd: JD) => canAssign && jd.canManage !== false;
 
-  const [tab, setTab] = useState('jds');
+  const [tab, setTab] = useState(canViewJDs ? 'jds' : 'templates');
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
   const [workflowFilter, setWorkflowFilter] = useState('current');
@@ -120,6 +131,7 @@ export default function JDPage() {
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['jds', { page, search, workflowFilter, sort: tableSort.sort }],
     queryFn: () => svc.jds.list({ page, search: search || undefined, status: workflowFilter, ...tableSort.sortParams }),
+    enabled: canViewJDs,
   });
   const counts = (data as unknown as { counts?: Record<string, number> })?.counts;
   const workflow = (jd: JD) => jd.workflowStatus ?? jdWorkflowStatus(jd);
@@ -132,7 +144,7 @@ export default function JDPage() {
   const { data: templates, isLoading: tplLoading } = useQuery({
     queryKey: ['jd-templates'],
     queryFn: () => svc.jds.listTemplates({ pageSize: 200 }),
-    enabled: tab === 'templates' || creating,
+    enabled: canViewTemplates && (tab === 'templates' || creating),
   });
   const templateList = (templates?.data ?? []) as unknown as JDTemplate[];
   const { data: assignmentCheck, isFetching: checkingAssignment, isError: assignmentCheckError, refetch: recheckAssignment } = useQuery({
@@ -277,7 +289,7 @@ export default function JDPage() {
             Export PDF
           </Button>}
           {/* I2: Edit is available on any non-obsolete JD (draft/under-review/approved/rejected) — controlled, e-signed. */}
-          {canAssign && r.status !== 'OBSOLETE' && (
+          {canManage(r) && r.status !== 'OBSOLETE' && (
             <Button
               size="sm"
               variant="outline"
@@ -287,13 +299,13 @@ export default function JDPage() {
             </Button>
           )}
           {/* I1: deactivating a JD requires an electronic signature. */}
-          {canAssign && (isJdActive(r) || r.status === 'REJECTED') && (
+          {canManage(r) && (isJdActive(r) || r.status === 'REJECTED') && (
             <Button size="sm" variant="danger" onClick={() => setSignTarget({ jd: r, action: 'OBSOLETE' })}>
               Withdraw
             </Button>
           )}
           {/* Restore: reactivate a deactivated (obsolete) JD — e-signed. */}
-          {canAssign && r.status === 'OBSOLETE' && (
+          {canManage(r) && r.status === 'OBSOLETE' && (
             <Button size="sm" variant="outline" onClick={() => openRevision(r)}>
               Create revision from this version
             </Button>
@@ -317,8 +329,8 @@ export default function JDPage() {
           <Button size="sm" variant="outline" onClick={() => setViewingTemplate(r)}>
             <Eye className="h-4 w-4" /> View
           </Button>
-          {canPrint && <Button size="sm" variant="outline" onClick={() => void printDocument('jd-template', templateParams(r))}><Printer className="h-4 w-4" /> Print</Button>}
-          {canExport && <Button size="sm" variant="outline" onClick={() => void downloadDocumentPdf('jd-template-export', templateParams(r))}>Export PDF</Button>}
+          {canPrintTemplate && <Button size="sm" variant="outline" onClick={() => void printDocument('jd-template', templateParams(r))}><Printer className="h-4 w-4" /> Print</Button>}
+          {canExportTemplate && <Button size="sm" variant="outline" onClick={() => void downloadDocumentPdf('jd-template-export', templateParams(r))}>Export PDF</Button>}
           <Button size="sm" variant="outline" onClick={() => setTemplateHistoryId(r.id)}><History className="h-4 w-4" /> History</Button>
           {canEditTemplate && (
             <Button size="sm" variant="outline" onClick={() => navigate(`/job-descriptions/templates/${r.id}`)}>
@@ -352,8 +364,8 @@ export default function JDPage() {
 
       <Tabs
         tabs={[
-          { key: 'jds', label: 'Job Descriptions' },
-          { key: 'templates', label: 'Templates' },
+          ...(canViewJDs ? [{ key: 'jds', label: 'Job Descriptions' }] : []),
+          ...(canViewTemplates ? [{ key: 'templates', label: 'Templates' }] : []),
         ]}
         value={tab}
         onChange={setTab}
@@ -588,8 +600,8 @@ export default function JDPage() {
         className="max-w-2xl"
         title="JD Template — Unassigned"
         footer={<>
-          {canPrint && viewingTemplate && <Button variant="outline" onClick={() => void printDocument('jd-template', templateParams(viewingTemplate))}>View / Print</Button>}
-          {canExport && viewingTemplate && <Button variant="outline" onClick={() => void downloadDocumentPdf('jd-template-export', templateParams(viewingTemplate))}>Export PDF</Button>}
+          {canPrintTemplate && viewingTemplate && <Button variant="outline" onClick={() => void printDocument('jd-template', templateParams(viewingTemplate))}>View / Print</Button>}
+          {canExportTemplate && viewingTemplate && <Button variant="outline" onClick={() => void downloadDocumentPdf('jd-template-export', templateParams(viewingTemplate))}>Export PDF</Button>}
           <Button onClick={() => setViewingTemplate(null)}>Close</Button>
         </>}
       >
@@ -616,8 +628,8 @@ export default function JDPage() {
           <span>{template.title} · v{template.version ?? 1}{template.updatedAt ? ` · ${formatDateTime(template.updatedAt)}` : ''}</span>
           <div className="flex gap-2">
             <Button variant="outline" size="sm" onClick={() => { setTemplateHistoryId(null); setViewingTemplate(template); }}>View</Button>
-            {canPrint && <Button variant="outline" size="sm" onClick={() => void printDocument('jd-template', templateParams(template))}>Print</Button>}
-            {canExport && <Button variant="outline" size="sm" onClick={() => void downloadDocumentPdf('jd-template-export', templateParams(template))}>Export PDF</Button>}
+            {canPrintTemplate && <Button variant="outline" size="sm" onClick={() => void printDocument('jd-template', templateParams(template))}>Print</Button>}
+            {canExportTemplate && <Button variant="outline" size="sm" onClick={() => void downloadDocumentPdf('jd-template-export', templateParams(template))}>Export PDF</Button>}
           </div>
         </div>)}
       </Dialog>

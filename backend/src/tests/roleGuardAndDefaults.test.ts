@@ -26,6 +26,21 @@ describe('role permission guard', () => {
     expect(db.role.update).not.toHaveBeenCalled();
   });
 
+  it('lets someone working in the built-in administrator role grant any toggle, even one not yet in their own matrix', async () => {
+    jest.mocked(holdsSystemRole).mockResolvedValueOnce(true);
+    db.role.findFirst.mockResolvedValue({ id: 'r', isSystem: true, permissions: { userManagement: { view: true, view_all: true } } });
+    const admin = { user: { id: 'admin', activeRoleIsSystem: true, permissions: roleEditor } } as any;
+    await updateRole('r', { permissions: { userManagement: { view: true, view_all: true, view_department: true } }, reasonForChange: 'Grant new toggle' } as any, admin);
+    expect(db.role.update.mock.calls[0][0].data.permissions.userManagement.view_department).toBe(true);
+  });
+
+  it('a holder of the administrator role working in ANOTHER role cannot grant what that role lacks', async () => {
+    db.role.findFirst.mockResolvedValue({ id: 'r', isSystem: false, permissions: { reports: { view: true } } });
+    const switched = { user: { id: 'admin', activeRoleIsSystem: false, permissions: roleEditor } } as any;
+    await expect(updateRole('r', { permissions: { reports: { view: true, view_all: true } }, reasonForChange: 'x' } as any, switched))
+      .rejects.toMatchObject({ statusCode: 403 });
+  });
+
   it('lets an editor keep toggles the role already had, even ones the editor lacks', async () => {
     db.role.findFirst.mockResolvedValue({ id: 'r', isSystem: false, permissions: { reports: { view: true, view_all: true } } });
     await updateRole('r', { permissions: { reports: { view: true, view_all: true }, roleManagement: { view: true } }, reasonForChange: 'x' } as any, req(roleEditor));

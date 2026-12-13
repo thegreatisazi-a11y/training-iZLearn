@@ -20,7 +20,7 @@ import { parseExcel } from '../utils/excelExporter';
 import { canGrantRolePermissions } from '../utils/roleGrant';
 import { assertCanDecideUserRequest } from './userRequestEligibility.service';
 import { hasOrgWideScope, holdsSystemRole } from '../utils/accessScope';
-import { assertInUsersScope, inScope, teamScope } from '../utils/dataScope';
+import { assertInUsersScope, assertUserActionScope, inScope, teamScope } from '../utils/dataScope';
 import { hasPermission } from '../utils/permissions';
 import { normalizeRoleName } from '../utils/roleIdentity';
 import { createUserSchema } from '@izlearn/shared';
@@ -372,22 +372,32 @@ export async function decideRequest(
 // ---- Users ------------------------------------------------------------------
 
 /**
- * Scoping for the Users list. Full admins (userManagement:approve) see everyone;
- * everyone else sees only their OWN department, excluding themselves.
+ * Scoping for the Users list (utils/dataScope.ts → usersVisibility). View All Users sees
+ * everyone; View Department Users the own department plus direct reports; View Team Users
+ * the direct reports.
  */
 export interface UserListScope {
   all?: boolean;
+  /** The Department filter chosen on screen; narrows within the scope, never widens it. */
   departmentId?: string;
   excludeUserId?: string;
+  /** Without View All Users: who may be seen. Absent = no limit (internal callers). */
+  visible?: { departmentId: string | null; reportIds: string[] };
 }
 
 function userScopeWhere(scope: UserListScope): Prisma.UserWhereInput {
   // The department filter (S4) applies in every scope, including org-wide viewers; the
   // self-exclusion only applies to the legacy department-restricted (non-'all') scope.
-  return {
-    ...(scope.departmentId ? { departmentId: scope.departmentId } : {}),
-    ...(!scope.all && scope.excludeUserId ? { id: { not: scope.excludeUserId } } : {}),
-  };
+  // Wrapped in AND because the search clause is a top-level OR.
+  const parts: Prisma.UserWhereInput[] = [];
+  if (scope.departmentId) parts.push({ departmentId: scope.departmentId });
+  if (!scope.all && scope.visible) {
+    const or: Prisma.UserWhereInput[] = [{ id: { in: scope.visible.reportIds } }];
+    if (scope.visible.departmentId) or.push({ departmentId: scope.visible.departmentId });
+    parts.push({ OR: or });
+  }
+  if (!scope.all && scope.excludeUserId) parts.push({ id: { not: scope.excludeUserId } });
+  return parts.length ? { AND: parts } : {};
 }
 
 /**
@@ -678,8 +688,9 @@ export async function resetPassword(id: string, req: Request) {
   const user = await prisma.user.findFirst({ where: { id, isDeleted: false } });
   if (!user) throw AppError.notFound('User not found');
   // Two toggles, each with its own scope (docs/PERMISSIONS_V2.md):
-  //   - Users → Reset Password (userManagement:reset_password): anyone in the requester's
-  //     Users scope (own department, or everyone with View All Users);
+  //   - Users → Reset Password (userManagement:reset_password): a user the requester can see
+  //     in Users who is their direct report, or anyone they can see with "Reset Password for
+  //     All Users" (reset_password_all) — seeing a user alone is not enough;
   //   - My Team → Reset Team Password (team:reset_password): anyone in the My Team scope
   //     (direct reports, or everyone with My Team org-wide).
   // Nothing else grants it. Before catalog v2 a direct supervisor could reset with NO
@@ -688,7 +699,8 @@ export async function resetPassword(id: string, req: Request) {
   const perms = req.user!.permissions as PermissionMatrix;
   let allowed = false;
   if (hasPermission(perms, 'userManagement', 'reset_password')) {
-    allowed = await assertInUsersScope(req.user!, id).then(() => true, () => false);
+    allowed = await assertInUsersScope(req.user!, id).then(() => true, () => false)
+      && await assertUserActionScope(req.user!, 'reset_password', id).then(() => true, () => false);
   }
   if (!allowed && hasPermission(perms, 'team', 'reset_password')) {
     allowed = inScope(await teamScope(req.user!, 'team', 'view'), id);

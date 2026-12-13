@@ -81,13 +81,27 @@ export const PERMISSION_CATALOG: PermModuleDef[] = [
     label: 'Users',
     category: 'userAccess',
     actions: [
-      A('view', 'View Users (Own Department)', 'Open the Users list and user details for users in YOUR OWN DEPARTMENT. Print and export follow the same scope.'),
-      A('view_all', 'View All Users', 'Extend Users (list, details, print, export, and every action below) to ALL users in the organisation.', ['view']),
+      // Seeing and acting are scoped separately. View / View All decide whom you can SEE
+      // (direct reports / own department + direct reports / everyone; print and export follow). Each action reaches only your
+      // DIRECT REPORTS; its "… Department Users" toggle adds the own department, its
+      // "… All Users" toggle reaches everyone — so a supervisor can see every user yet edit
+      // only their own team.
+      A('view', 'View Team Users', 'See your DIRECT REPORTS in the Users list and user details. Print and export follow the same scope.'),
+      A('view_department', 'View Department Users', 'Also see every user in YOUR OWN DEPARTMENT. It does not widen any action below.', ['view']),
+      A('view_all', 'View All Users', 'See (and, with Print / Export, print or export) ALL users in the organisation. It does not widen any action below.', ['view']),
       A('create', 'Create / New User Request', 'Raise a new-user request, which goes to the User Requests queue for approval.', ['view']),
-      A('edit', 'Edit User', "Edit a user's general details (name, email, department, location) within your Users scope. Requires a reason for change.", ['view']),
-      A('assign', 'Assign Reporting Manager / Functional Role', "Change a user's reporting manager and functional role within your Users scope.", ['view']),
-      A('approve', 'Activate / Deactivate / Change Roles', 'Activate or deactivate a user, change their assigned roles and release stage (e-signed), within your Users scope.', ['view']),
-      A('reset_password', 'Reset Password', "Reset the login and signature password of any user within your Users scope (e-signed). A built-in administrator's password can only be reset while working in the built-in administrator role.", ['view']),
+      A('edit', 'Edit User', "Edit the general details (name, email, department, location) of your direct reports. Requires a reason for change.", ['view']),
+      A('edit_department', 'Edit Department Users', 'Extend Edit User to every user in YOUR OWN DEPARTMENT.', ['edit', 'view_department']),
+      A('edit_all', 'Edit All Users', 'Extend Edit User to EVERY user you can see, not only your direct reports.', ['edit', 'view_all']),
+      A('assign', 'Assign Reporting Manager / Functional Role', "Change the reporting manager and functional role of your direct reports.", ['view']),
+      A('assign_department', 'Assign Manager / Role for Department Users', 'Extend Assign Reporting Manager / Functional Role to every user in YOUR OWN DEPARTMENT.', ['assign', 'view_department']),
+      A('assign_all', 'Assign Manager / Role for All Users', 'Extend Assign Reporting Manager / Functional Role to EVERY user you can see.', ['assign', 'view_all']),
+      A('approve', 'Activate / Deactivate / Change Roles', 'Activate or deactivate your direct reports, change their assigned roles and release stage (e-signed).', ['view']),
+      A('approve_department', 'Activate / Deactivate / Change Roles for Department Users', 'Extend Activate / Deactivate / Change Roles to every user in YOUR OWN DEPARTMENT.', ['approve', 'view_department']),
+      A('approve_all', 'Activate / Deactivate / Change Roles for All Users', 'Extend Activate / Deactivate / Change Roles to EVERY user you can see.', ['approve', 'view_all']),
+      A('reset_password', 'Reset Password', "Reset the login and signature password of your direct reports (e-signed). A built-in administrator's password can only be reset while working in the built-in administrator role.", ['view']),
+      A('reset_password_department', 'Reset Password for Department Users', 'Extend Reset Password to every user in YOUR OWN DEPARTMENT.', ['reset_password', 'view_department']),
+      A('reset_password_all', 'Reset Password for All Users', 'Extend Reset Password to EVERY user you can see.', ['reset_password', 'view_all']),
       A('bulk_upload', 'Bulk Upload Users', 'Import many users at once from an Excel file.'),
       A('print', 'Print Users', 'Print the users list (within your Users scope).', ['view']),
       A('export', 'Export Users', 'Download the users list as CSV or Excel (within your Users scope).', ['view']),
@@ -269,13 +283,27 @@ export const PERMISSION_CATALOG: PermModuleDef[] = [
     label: 'Job Descriptions',
     category: 'tniJdCv',
     actions: [
-      A('view', 'View Team JDs & Templates', "View JD templates and your direct reports' assigned JDs. (Your own JD is always available to you.)"),
-      A('view_all', 'View All JDs', "Extend Job Descriptions (and every JD action below) to EVERY employee's JD, not only your direct reports'.", ['view']),
+      // Seeing and changing are scoped separately: View All JDs widens what you can SEE
+      // (and print/export); only Assign / Revise / Withdraw All JDs widens what you can
+      // CHANGE. A supervisor can read every JD yet change only their own team's.
+      A('view', 'View Team JDs', "View your direct reports' assigned JDs. (Your own JD is always available to you.)"),
+      A('view_all', 'View All JDs', "See (and, with Print / Export, print or export) EVERY employee's JD, not only your direct reports'. It does not widen Assign / Revise / Withdraw.", ['view']),
+      A('assign', 'Assign / Revise / Withdraw JDs', "Assign or revise your direct reports' JDs, restore historical content as a new revision, withdraw JDs, or assign a functional role (e-signed).", ['view', 'team:view', 'jdTemplates:view']),
+      A('assign_all', 'Assign / Revise / Withdraw All JDs', "Extend Assign / Revise / Withdraw to EVERY employee's JD, including when a template update is issued to employees.", ['assign', 'view_all']),
+      A('print', 'Print JDs', "Print other employees' JDs you can see. (Printing your own JD is always allowed.)", ['view']),
+      A('export', 'Export JDs', "Export other employees' JDs you can see as PDF.", ['view']),
+    ],
+  },
+  {
+    module: 'jdTemplates',
+    label: 'JD Templates',
+    category: 'tniJdCv',
+    actions: [
+      A('view', 'View JD Templates', 'Open the Templates tab, a template and its version history.'),
       A('create', 'Create JD Template', 'Create a JD template.', ['view']),
-      A('edit', 'Edit JD Templates', 'Save versioned template changes for future assignments. Issuing revisions to employees also requires Assign / Revise / Withdraw JDs.', ['view']),
-      A('assign', 'Assign / Revise / Withdraw JDs', 'Assign or revise employee JDs, restore historical content as a new revision, withdraw JDs, or assign a functional role — within your JD scope (e-signed).', ['view', 'team:view']),
-      A('print', 'Print JDs / Templates', "Print JD templates and other employees' JDs within your JD scope. (Printing your own JD is always allowed.)", ['view']),
-      A('export', 'Export JDs / Templates', "Export JD templates and other employees' JDs within your JD scope as PDF.", ['view']),
+      A('edit', 'Edit JD Templates', 'Save versioned template changes for future assignments (e-signed). Issuing the change to employees also requires Job Descriptions: Assign / Revise / Withdraw JDs.', ['view']),
+      A('print', 'Print JD Templates', 'Print a JD template or one of its earlier versions.', ['view']),
+      A('export', 'Export JD Templates', 'Export a JD template or one of its earlier versions as PDF.', ['view']),
     ],
   },
   {
@@ -283,11 +311,14 @@ export const PERMISSION_CATALOG: PermModuleDef[] = [
     label: 'Curriculum Vitae',
     category: 'tniJdCv',
     actions: [
+      // As with JDs, seeing and reviewing are scoped separately: View All CVs widens what
+      // you can SEE (and print/export); only Review All CVs widens whom you can review.
       A('view', 'View Team CVs', "View your direct reports' CVs on Team CVs and My Team. (Your own CV is always available to you.)"),
-      A('view_all', 'View All CVs', "Extend CVs (and every CV action below) to EVERY employee's CV, not only your direct reports'.", ['view']),
-      A('review', 'Review CV', 'Approve or send back a CV within your CV scope (e-signed). You cannot review your own CV.', ['view']),
-      A('print', 'Print CVs', "Print other employees' CVs within your CV scope. (Printing your own CV is always allowed.)", ['view']),
-      A('export', 'Export CVs', "Export other employees' CVs within your CV scope as PDF.", ['view']),
+      A('view_all', 'View All CVs', "See (and, with Print / Export, print or export) EVERY employee's CV, not only your direct reports'. It does not widen Review CV.", ['view']),
+      A('review', 'Review CV', "Approve or send back your direct reports' submitted CVs (e-signed). You cannot review your own CV.", ['view']),
+      A('review_all', 'Review All CVs', "Extend Review CV to EVERY employee's submitted CV.", ['review', 'view_all']),
+      A('print', 'Print CVs', "Print other employees' CVs you can see. (Printing your own CV is always allowed.)", ['view']),
+      A('export', 'Export CVs', "Export other employees' CVs you can see as PDF.", ['view']),
     ],
   },
 

@@ -10,6 +10,8 @@ export interface NavItem {
   icon: LucideIcon;
   module?: string;
   action?: string;
+  /** Also shown with any of these toggles (a page that serves two modules). */
+  anyOf?: [string, string][];
   group?: NavGroupId;
 }
 
@@ -38,7 +40,7 @@ export const NAV: NavItem[] = [
   { to: '/masters', label: 'Master Setup', icon: MapPin, module: 'masterSetup', action: 'view', group: 'administration' },
   { to: '/courses', label: 'Courses', icon: BookOpen, module: 'courseManagement', action: 'view', group: 'training' },
   { to: '/materials', label: 'Material Library', icon: FolderOpen, module: 'materialManagement', action: 'view', group: 'training' },
-  { to: '/job-descriptions', label: 'Job Descriptions', icon: FileText, module: 'jobDescription', action: 'view', group: 'people' },
+  { to: '/job-descriptions', label: 'Job Descriptions', icon: FileText, module: 'jobDescription', action: 'view', anyOf: [['jdTemplates', 'view']], group: 'people' },
   { to: '/tni', label: 'Training Needs (TNI)', icon: ClipboardList, module: 'tni', action: 'view', group: 'training' },
   { to: '/schedules', label: 'Scheduling', icon: CalendarDays, module: 'scheduling', action: 'view', group: 'training' },
   { to: '/assessments', label: 'Assessments', icon: CheckSquare, module: 'assessments', action: 'view', group: 'training' },
@@ -57,7 +59,8 @@ export type NavSection = { kind: 'link'; item: NavItem } | { kind: 'group'; id: 
 
 /** Apply permissions first, then collapse groups with only one visible destination. */
 export function sidebarSections(permissions?: Record<string, Record<string, boolean>>): NavSection[] {
-  const visible = NAV.filter((item) => !item.module || permissions?.[item.module]?.[item.action ?? 'view'] === true);
+  const visible = NAV.filter((item) => !item.module || permissions?.[item.module]?.[item.action ?? 'view'] === true
+    || (item.anyOf ?? []).some(([m, a]) => permissions?.[m]?.[a] === true));
   const sections: NavSection[] = visible.filter((item) => !item.group && item.to !== '/profile').map((item) => ({ kind: 'link', item }));
   for (const group of NAV_GROUPS) {
     const items = visible.filter((item) => item.group === group.id);

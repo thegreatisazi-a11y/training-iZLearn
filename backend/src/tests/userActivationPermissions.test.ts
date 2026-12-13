@@ -7,7 +7,8 @@ import { activateUser, deactivateUser, checkRequestDecision } from '../services/
 import { updateRole } from '../services/role.service';
 import { prisma } from '../config/prisma';
 
-jest.mock('../config/prisma', () => ({ prisma: { role: { findFirst: jest.fn(), update: jest.fn() } } }));
+let mockReports: { id: string }[] = [];
+jest.mock('../config/prisma', () => ({ prisma: { role: { findFirst: jest.fn(), update: jest.fn() }, user: { findMany: jest.fn(async () => mockReports) } } }));
 jest.mock('../services/user.service', () => ({ activateUser: jest.fn().mockResolvedValue({}), deactivateUser: jest.fn().mockResolvedValue({}), checkRequestDecision: jest.fn().mockResolvedValue({ eligible: true }) }));
 jest.mock('../services/eSignature.service', () => ({ signFromRequest: jest.fn().mockResolvedValue('signature') }));
 jest.mock('../services/systemConfig.service', () => ({}));
@@ -20,7 +21,7 @@ jest.mock('../middlewares/auth.middleware', () => ({ authenticate: (req: any, _r
 } }));
 let mockPermissions: any;
 const app = express(); app.use(express.json()); app.use('/users', router); app.use(errorHandler);
-beforeEach(() => jest.clearAllMocks());
+beforeEach(() => { jest.clearAllMocks(); mockReports = []; });
 
 it.each(['activate', 'deactivate'])('blocks %s when Users approval is off, even with request approval and editing enabled', async (action) => {
   mockPermissions = { userManagement: { approve: false, edit: true, write: true }, userRequests: { approve: true } };
@@ -30,15 +31,25 @@ it.each(['activate', 'deactivate'])('blocks %s when Users approval is off, even 
 });
 
 it('allows Users deactivation independently of User Requests approval', async () => {
-  // view_all: activation is also limited to the Users scope (catalog v2).
-  mockPermissions = { userManagement: { approve: true, view_all: true }, userRequests: { approve: false } };
+  // view_all: activation is also limited to the Users scope (catalog v2); approve_all: the
+  // target is not a direct report.
+  mockPermissions = { userManagement: { approve: true, approve_all: true, view_all: true }, userRequests: { approve: false } };
   expect((await request(app).post('/users/target/deactivate').send({ reasonForChange: 'Permission regression check' })).status).toBe(200);
   expect(deactivateUser).toHaveBeenCalledTimes(1);
 });
 
 it('honours a Users approval grant from another active role', async () => {
-  mockPermissions = mergePermissions([{ userManagement: { approve: false, view_all: true } } as any, { userManagement: { approve: true } } as any]);
+  mockPermissions = mergePermissions([{ userManagement: { approve: false, view_all: true } } as any, { userManagement: { approve: true, approve_all: true } } as any]);
   expect((await request(app).post('/users/target/deactivate').send({ reasonForChange: 'Permission regression check' })).status).toBe(200);
+});
+
+it.each(['activate', 'deactivate'])('with View All Users, %s reaches only direct reports unless "… for All Users" is on', async (action) => {
+  mockPermissions = { userManagement: { view: true, view_all: true, approve: true } };
+  const outside = await request(app).post(`/users/target/${action}`).send({ reasonForChange: 'Permission regression check' });
+  expect(outside.status).toBe(403);
+  expect(outside.body.error?.message ?? outside.body.message).toContain('direct reports');
+  mockReports = [{ id: 'target' }];
+  expect((await request(app).post(`/users/target/${action}`).send({ reasonForChange: 'Permission regression check' })).status).toBe(200);
 });
 
 it('persists Users approval as false when its switch is saved off while editing remains enabled', async () => {

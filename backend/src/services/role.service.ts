@@ -50,8 +50,9 @@ const CATALOG_KEYS = new Map(PERMISSION_CATALOG.map((m) => [m.module, new Set(m.
 function assertMatrixAcceptable(
   submitted: PermissionMatrix,
   previous: PermissionMatrix | null,
-  actorPermissions: PermissionMatrix | undefined,
+  actor: { permissions?: PermissionMatrix; activeRoleIsSystem?: boolean },
 ): void {
+  const actorPermissions = actor.permissions;
   const unknown: string[] = [];
   for (const [mod, flags] of Object.entries(submitted ?? {})) {
     if (PARKED_PERMISSION_MODULES.includes(mod)) continue; // kept verbatim, not edited here
@@ -81,7 +82,10 @@ function assertMatrixAcceptable(
       if (!hasPermission(actorPermissions, def.module, a.key)) escalations.push(`${def.module}:${a.key}`);
     }
   }
-  if (escalations.length) {
+  // Someone working in the built-in administrator role may grant anything: that role holds
+  // every permission by definition, and a toggle added in a release (before it reaches the
+  // administrator's own matrix) must not lock the administrator out of granting it.
+  if (escalations.length && !actor.activeRoleIsSystem) {
     throw AppError.forbidden(
       `You can only grant permissions you hold yourself. Not held: ${escalations.map(permissionLabel).join(', ')}.`,
     );
@@ -196,7 +200,7 @@ export async function getRole(id: string) {
 
 export async function createRole(input: CreateRoleInput, req: Request) {
   await assertUniqueRoleName(input.roleName);
-  assertMatrixAcceptable(input.permissions, null, req.user!.permissions);
+  assertMatrixAcceptable(input.permissions, null, req.user!);
   // CR-6: creating a role is a controlled action — two-component e-signature.
   await signFromRequest(req, 'Role', 'new', 'Approved');
   return prisma.role.create({
@@ -241,7 +245,7 @@ export async function updateRole(id: string, input: UpdateRoleInput, req: Reques
 
   await assertMayEditSystemRole(existing, req);
   if (permsChanged) {
-    assertMatrixAcceptable(input.permissions!, existing.permissions as PermissionMatrix, req.user!.permissions);
+    assertMatrixAcceptable(input.permissions!, existing.permissions as PermissionMatrix, req.user!);
   }
 
   // CR-6: role/permission edits require an electronic signature (username +
@@ -303,7 +307,7 @@ export async function restoreRoleDefault(id: string, req: Request) {
   if (stableStringify(next) === stableStringify(normalizePermissions(role.permissions as PermissionMatrix))) {
     return { ...role, restoredFrom: def.source, unchanged: true };
   }
-  assertMatrixAcceptable(def.matrix, role.permissions as PermissionMatrix, req.user!.permissions);
+  assertMatrixAcceptable(def.matrix, role.permissions as PermissionMatrix, req.user!);
   await signFromRequest(req, 'Role', id, 'Approved');
   auditContext.setActionOverride('PERMISSION_CHANGE');
   const updated = await prisma.role.update({ where: { id }, data: { permissions: next } });

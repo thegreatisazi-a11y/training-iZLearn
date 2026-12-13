@@ -149,7 +149,7 @@ export default function TeamMemberPage() {
   // Supervisor/admin view of the team member's CV — fetched on demand (Team CVs moved here).
   const { data: cvData, isLoading: cvLoading } = useQuery({
     queryKey: ['team-member-cv', userId],
-    queryFn: () => svc.cv.user(userId) as unknown as Promise<{ header: CvHeader; cv: CvData | null }>,
+    queryFn: () => svc.cv.user(userId) as unknown as Promise<{ header: CvHeader; cv: CvData | null; canReview?: boolean }>,
     enabled: !!userId && cvOpen,
   });
   // Names for the JD view come from My Team's own lookup (no Master Setup access needed).
@@ -473,6 +473,7 @@ export default function TeamMemberPage() {
               userId={userId}
               status={cvData.cv.status}
               reviewComment={cvData.cv.reviewComment}
+              canReview={cvData.canReview}
               onReviewed={() => qc.invalidateQueries({ queryKey: ['team-member-cv', userId] })}
             />
             <CvDocument header={cvData.header} cv={cvData.cv} />

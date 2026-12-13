@@ -21,6 +21,7 @@ import { AppError } from '../utils/response';
 import { printTable, escapeHtml } from '../utils/printDocument';
 import { formatDate, formatDateTime } from '../utils/dateUtils';
 import { hasOrgWideScope } from '../utils/accessScope';
+import { usersVisibility } from '../utils/dataScope';
 import * as userSvc from './user.service';
 import * as topicSvc from './trainingTopic.service';
 import * as bundleSvc from './bundle.service';
@@ -110,9 +111,10 @@ export const PRINT_DOCUMENTS: Record<string, DocumentDef> = {
     async build({ requester, params }) {
       // Same department/location scoping the users list and its CSV export apply, so a
       // printed list can never contain a row the caller cannot see on screen.
-      // View All Users → everyone; View Users → the caller's own department.
-      const orgWide = hasOrgWideScope(requester.permissions, 'userManagement');
-      const scope = orgWide ? {} : { departmentId: requester.departmentId || '__no_match__' };
+      // View All Users → everyone; View Department Users → own department + direct reports;
+      // View Team Users → direct reports.
+      const seen = await usersVisibility(requester);
+      const scope = seen.all ? {} : { visible: { departmentId: seen.departmentId, reportIds: seen.reportIds } };
       const includeInactive = params.status === 'all' || params.status === 'inactive';
       const rows = await userSvc.listUsersForExport(
         { ...ALL_ROWS, sortBy: 'fullName', search: params.search || undefined, includeInactive },
@@ -462,7 +464,7 @@ export const PRINT_DOCUMENTS: Record<string, DocumentDef> = {
   },
 
   'jd-template': {
-    permission: ['jobDescription', 'print'],
+    permission: ['jdTemplates', 'print'],
     async build({ requester, params }) {
       if (!params.id) throw AppError.badRequest('A JD template is required.');
       const template = await jdSvc.getTemplateForPrint(params.id, params.version === undefined ? undefined : Number(params.version), requester);
@@ -651,7 +653,7 @@ PRINT_DOCUMENTS['job-description-export'] = {
   ...PRINT_DOCUMENTS['job-description'], permission: ['jobDescription', 'export'],
 };
 PRINT_DOCUMENTS['jd-template-export'] = {
-  ...PRINT_DOCUMENTS['jd-template'], permission: ['jobDescription', 'export'],
+  ...PRINT_DOCUMENTS['jd-template'], permission: ['jdTemplates', 'export'],
 };
 PRINT_DOCUMENTS['cv-export'] = {
   ...PRINT_DOCUMENTS.cv, permission: ['cv', 'export'],

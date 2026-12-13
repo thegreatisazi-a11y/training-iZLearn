@@ -21,12 +21,12 @@ router.get('/mine/history', c.mineHistory);
 router.post('/assign-functional-role', requirePermission('jobDescription', 'assign'), validate(assignFunctionalRoleSchema), c.assignFunctionalRole);
 // I4/I5: assign a JD to a user from a template (editable copy), approved on create.
 router.post('/assign-from-template', requirePermission('jobDescription', 'assign'), validate(assignJDFromTemplateSchema), c.assignFromTemplate);
-router.get('/templates', requirePermission('jobDescription', 'view'), c.listTemplates);
+router.get('/templates', requirePermission('jdTemplates', 'view'), c.listTemplates);
 // Must precede GET '/:id' so "templates" isn't captured as an id. (L-J9)
-router.get('/templates/:id', requirePermission('jobDescription', 'view'), c.getTemplate);
-router.get('/templates/:id/history', requirePermission('jobDescription', 'view'), c.templateHistory);
-router.post('/templates', requirePermission('jobDescription', 'create'), validate(jdTemplateSchema), c.createTemplate);
-router.patch('/templates/:id', requirePermission('jobDescription', 'edit'), requireReasonForChange, validate(updateJDTemplateSchema), c.updateTemplate);
+router.get('/templates/:id', requirePermission('jdTemplates', 'view'), c.getTemplate);
+router.get('/templates/:id/history', requirePermission('jdTemplates', 'view'), c.templateHistory);
+router.post('/templates', requirePermission('jdTemplates', 'create'), validate(jdTemplateSchema), c.createTemplate);
+router.patch('/templates/:id', requirePermission('jdTemplates', 'edit'), requireReasonForChange, validate(updateJDTemplateSchema), c.updateTemplate);
 router.get('/user/:userId/history', requirePermission('jobDescription', 'view'), c.history);
 // Team JD view — gated on the team module ("View team"); owner/supervisor/admin
 // scope is enforced in the service (mirrors the CV team-view rule).

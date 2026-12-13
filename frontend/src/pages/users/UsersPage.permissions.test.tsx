@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import UsersPage from './UsersPage';
 import { useAuthStore } from '@/store/authStore';
+import { svc } from '@/services';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.mock('@/services', () => ({ svc: {
@@ -43,5 +44,21 @@ describe('Users activation permission', () => {
     expect(hasDeactivate()).toBe(true);
     act(() => setPermissions(false));
     expect(hasDeactivate()).toBe(false);
+  });
+});
+
+describe('Users actions follow the server\'s per-user answer', () => {
+  it('shows each action only on the users it applies to (direct reports without the "… All Users" toggle)', async () => {
+    vi.mocked(svc.users.list).mockResolvedValueOnce({ data: [
+      { id: 'report', fullName: 'Direct Report', employeeId: 'EMP-2', windowsUsername: 'report', userType: 'INTERNAL', isActive: true,
+        can: { edit: true, assign: true, approve: true, reset_password: true } },
+      { id: 'other', fullName: 'Other Department', employeeId: 'EMP-3', windowsUsername: 'other', userType: 'INTERNAL', isActive: true,
+        can: { edit: false, assign: false, approve: false, reset_password: false } },
+    ], page: 1, pageSize: 50, total: 2 } as never);
+    await show(true);
+    const buttonsFor = (name: string) => Array.from(Array.from(container.querySelectorAll('tbody tr'))
+      .find((tr) => tr.textContent?.includes(name))!.querySelectorAll('button')).map((b) => b.textContent?.trim());
+    expect(buttonsFor('Direct Report')).toEqual(expect.arrayContaining(['View', 'Edit', 'Deactivate']));
+    expect(buttonsFor('Other Department')).toEqual(['View']);
   });
 });

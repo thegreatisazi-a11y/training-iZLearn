@@ -9,7 +9,7 @@ import { auditContext } from '../utils/auditContext';
 import { auditedTransaction } from '../middlewares/auditTrail.middleware';
 import { hasPermission } from '../utils/permissions';
 import { hasOrgWideScope, directReportIds } from '../utils/accessScope';
-import { assertInTeamScope } from '../utils/dataScope';
+import { assertInTeamScope, inScope, type Scope } from '../utils/dataScope';
 import { signFromRequest } from './eSignature.service';
 import { notifyJdDecision } from './notification.service';
 import { JD_ACK_SENTENCE, JD_WORKFLOW_LABELS, jdWorkflowStatus, updateJDTemplateSchema } from '@izlearn/shared';
@@ -148,9 +148,14 @@ export async function listJDs(
     Promise.all(['awaiting', 'acknowledged', 'returned', 'history'].map((filter) => prisma.jobDescription.count({ where: { AND: [where, workflowWhere(filter)] } }))),
   ]);
   const enriched = await enrichJdsForDisplay(data);
+  // Whether the requester may revise / withdraw each row. Seeing a JD (View All JDs) does
+  // not mean being able to change it, so the screen asks per row instead of guessing.
+  const changeScope = requester && hasPermission(requester.permissions as PermissionMatrix, 'jobDescription', 'assign')
+    ? await jdChangeScope(requester) : null;
   const withNames = enriched.map((d) => ({
     ...d,
     userFullName: d.employeeName,
+    canManage: !!changeScope && inScope(changeScope, d.userId),
   }));
   const [awaiting, acknowledged, returned, history] = counts;
   return { data: await withWorkflow(withNames), total, page: q.page, pageSize: q.pageSize, counts: { awaiting, acknowledged, returned, history } };
@@ -311,10 +316,23 @@ export async function getEmployeeJDHistoryForViewer(targetUserId: string, reques
   return getEmployeeJDHistory(targetUserId);
 }
 
-/** JD-5: authorise assigning a JD to a user — within the requester's JD scope (View All JDs → anyone; otherwise direct reports). */
+/**
+ * Whose JDs the requester may CHANGE (assign, revise, withdraw, restore, issue a template
+ * update to): everyone with "Assign / Revise / Withdraw All JDs" (`assign_all`), otherwise
+ * their direct reports. This is deliberately separate from what they may SEE: "View All
+ * JDs" lets a supervisor read every JD while still changing only their own team's.
+ */
+async function jdChangeScope(requester: JdRequester): Promise<Scope> {
+  if (hasPermission(requester.permissions as PermissionMatrix, 'jobDescription', 'assign_all')) return { all: true };
+  return { all: false, userIds: await directReportIds(requester.id) };
+}
+
+/** JD-5: authorise changing a user's JD — Assign / Revise / Withdraw JDs, within the change scope above. */
 async function assertCanAssignToUser(targetUserId: string, req: Request) {
   if (!hasPermission(req.user!.permissions, 'jobDescription', 'assign')) throw AppError.forbidden('Assign JD permission is required.');
-  await assertInTeamScope(req.user!, 'jobDescription', targetUserId, 'view', 'You may only assign Job Descriptions within your Job Descriptions scope.');
+  if (!inScope(await jdChangeScope(req.user!), targetUserId)) {
+    throw AppError.forbidden('You can assign, revise or withdraw Job Descriptions only for your direct reports. Changing other employees\' JDs needs "Assign / Revise / Withdraw All JDs".');
+  }
 }
 
 /**
@@ -525,7 +543,10 @@ async function propagateTemplateUpdate(
   template: { id: string; functionalRoleId: string | null; departmentId: string | null; title: string; content: string },
   req: Request,
 ) {
-  const scope = hasOrgWideScope(req.user!.permissions as PermissionMatrix, 'jobDescription') ? {} : { userId: { in: await directReportIds(req.user!.id) } };
+  // Only the JDs the editor may change: a template update never revises a JD they could
+  // not revise by hand (View All JDs alone is not enough).
+  const changeScope = await jdChangeScope(req.user!);
+  const scope = changeScope.all ? {} : { userId: { in: changeScope.userIds } };
   const candidates = await prisma.jobDescription.findMany({ where: {
     isDeleted: false, status: { in: ['APPROVED', 'REJECTED'] }, sourceTemplateId: template.id, ...scope,
   } });
@@ -797,7 +818,7 @@ export async function createTemplate(input: JDTemplateInput, createdBy: string) 
  */
 export async function updateTemplate(id: string, input: UpdateJDTemplateInput, req: Request) {
   input = updateJDTemplateSchema.parse(input);
-  if (!hasPermission(req.user!.permissions, 'jobDescription', 'edit')) throw AppError.forbidden('Edit JD Templates permission is required.');
+  if (!hasPermission(req.user!.permissions, 'jdTemplates', 'edit')) throw AppError.forbidden('Edit JD Templates permission is required.');
   if (input.saveMode === 'ISSUE_REVISIONS' && !hasPermission(req.user!.permissions, 'jobDescription', 'assign')) {
     throw AppError.forbidden('Assign / Revise / Withdraw JDs permission is also required to issue revisions.');
   }
@@ -831,7 +852,8 @@ export async function updateTemplate(id: string, input: UpdateJDTemplateInput, r
 }
 
 export async function jdFormLookups(req: Request) {
-  if (!['create', 'edit', 'assign'].some((action) => hasPermission(req.user!.permissions, 'jobDescription', action as 'create' | 'edit' | 'assign'))) {
+  const perms = req.user!.permissions;
+  if (!(hasPermission(perms, 'jdTemplates', 'create') || hasPermission(perms, 'jdTemplates', 'edit') || hasPermission(perms, 'jobDescription', 'assign'))) {
     throw AppError.forbidden('JD template or assignment permission is required.');
   }
   const [departments, functionalRoles] = await Promise.all([
@@ -870,7 +892,7 @@ export async function getTemplateHistory(id: string) {
 }
 
 export async function getTemplateForPrint(id: string, version: number | undefined, requester: JdRequester) {
-  if (!hasPermission(requester.permissions as PermissionMatrix, 'jobDescription', 'view')) throw AppError.forbidden('View JDs / Templates permission is required to print a template.');
+  if (!hasPermission(requester.permissions as PermissionMatrix, 'jdTemplates', 'view')) throw AppError.forbidden('View JD Templates permission is required to print a template.');
   if (version !== undefined && (!Number.isInteger(version) || version < 1)) throw AppError.badRequest('A valid template version is required.');
   const current = await getTemplate(id);
   const template = version === undefined || version === (current.version ?? 1)
